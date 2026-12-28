@@ -9,12 +9,13 @@ using System.Windows.Forms;
 public class Studio:Form {
  public TextBox input=new TextBox(),output=new TextBox(),roi=new TextBox();
  public ComboBox mode=new ComboBox();
- public Button go=new Button(),pick=new Button(),save=new Button(),show=new Button();
+ public Button go=new Button(),after=new Button(),pick=new Button(),save=new Button(),show=new Button();
  public Label status=new Label();
  string root=AppDomain.CurrentDomain.BaseDirectory;
  string state=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"MOV3D","pending5.txt");
  public int timeout=-1;
  public bool busy;
+ string last="";
  void put(Control c,string text,int x,int y,int w,int h){
  c.Text=text;c.SetBounds(x,y,w,h);Controls.Add(c);
  if(c is Button){c.BackColor=Color.FromArgb(47,62,82);((Button)c).FlatStyle=FlatStyle.Flat;((Button)c).FlatAppearance.BorderSize=0;}
@@ -26,7 +27,7 @@ public class Studio:Form {
  }
  public Studio(){
  Text="MOV.3D   |   Prévia 0.2.1 · Build 5";Font=new Font("Segoe UI",10);BackColor=Color.FromArgb(17,23,34);ForeColor=Color.White;
- AutoScaleMode=AutoScaleMode.Dpi;ClientSize=new Size(660,485);StartPosition=FormStartPosition.CenterScreen;FormBorderStyle=FormBorderStyle.FixedSingle;MaximizeBox=false;
+ AutoScaleMode=AutoScaleMode.Dpi;ClientSize=new Size(660,539);StartPosition=FormStartPosition.CenterScreen;FormBorderStyle=FormBorderStyle.FixedSingle;MaximizeBox=false;
  var title=new Label{Font=new Font("Segoe UI",19,FontStyle.Bold)};
  put(title,"MOV.3D   /   Rastreamento",24,17,610,44);
  var help=new Button();put(help,"Apoiar ▾",510,16,122,38);
@@ -41,16 +42,22 @@ public class Studio:Form {
  mode.Items.AddRange(new object[]{"Câmera 3D e nuvem de pontos  ·  cilindro vermelho opcional","Placa 3D com quatro marcadores coloridos","Plano 2D por retângulo"});
  put(roi,"120 55 239 159",28,246,153,30);
  var hint=new Label();put(hint,"",193,245,442,50);
- mode.SelectedIndexChanged+=(s,e)=>{roi.Visible=mode.SelectedIndex==2;hint.Text=new[]{"Use uma cena com textura e deslocamento da câmera.","Marcadores amarelo, verde, magenta e ciano. Veja LEIA.txt.","X, Y, largura e altura na grade 480 × 270. Mínimo 48 × 48."}[mode.SelectedIndex];};mode.SelectedIndex=0;
+ mode.SelectedIndexChanged+=(s,e)=>{roi.Visible=mode.SelectedIndex==2;after.Visible=mode.SelectedIndex==0;hint.Text=new[]{"Use uma cena com textura e deslocamento da câmera.","Marcadores amarelo, verde, magenta e ciano. Veja LEIA.txt.","X, Y, largura e altura na grade 480 × 270. Mínimo 48 × 48."}[mode.SelectedIndex];};mode.SelectedIndex=0;
  put(go,"Analisar e salvar JSON",28,303,300,44);go.BackColor=Color.FromArgb(19,108,104);
  put(show,"Abrir pasta do resultado",340,303,292,44);show.Enabled=false;
- put(status,"Escolha um vídeo para iniciar.",28,367,606,66);
- put(new Label(),"Prévia experimental  ·  FFmpeg 8.1.4 LGPL 2.1+  ·  Fontes e licenças na pasta do app",28,447,625,32);
+ put(after,"Exportar para After",28,357,604,44);
+ put(status,"Escolha um vídeo para iniciar.",28,421,606,66);
+ put(new Label(),"Prévia experimental  ·  FFmpeg 8.1.4 LGPL 2.1+  ·  Fontes e licenças na pasta do app",28,501,625,32);
  pick.Click+=(s,e)=>{using(var f=new OpenFileDialog{Filter="Vídeo|*.mp4;*.mov;*.mkv;*.avi"})if(f.ShowDialog()==DialogResult.OK){input.Text=f.FileName;output.Text=f.FileName+".mov3d.json";}};
  save.Click+=(s,e)=>{using(var f=new SaveFileDialog{Filter="JSON|*.json",FileName="mov3d.json",OverwritePrompt=false})if(f.ShowDialog()==DialogResult.OK)output.Text=f.FileName;};
- show.Click+=(s,e)=>Process.Start("explorer.exe","/select,\""+output.Text+"\"");
+ show.Click+=(s,e)=>Process.Start("explorer.exe","/select,\""+last+"\"");
  output.TextChanged+=(s,e)=>show.Enabled=false;
  go.Click+=async(s,e)=>await Run();
+ after.Click+=async(s,e)=>{
+ string json=output.Text;
+ if(!File.Exists(input.Text)||!File.Exists(json)){status.Text="Escolha o vídeo e o JSON já analisado no modo câmera.";return;}
+ using(var f=new SaveFileDialog{Filter="Script do After Effects|*.jsx",InitialDirectory=Path.GetDirectoryName(Path.GetFullPath(json)),FileName=Path.GetFileNameWithoutExtension(json)+".jsx",OverwritePrompt=false})if(f.ShowDialog()==DialogResult.OK)await Export(f.FileName);
+ };
  FormClosing+=(s,e)=>{if(busy){e.Cancel=true;status.Text="Aguarde o processamento concluir."; }};
  try{var a=File.ReadAllLines(state);if(a.Length==4){input.Text=a[0];output.Text=a[1];mode.SelectedIndex=int.Parse(a[2]);roi.Text=a[3];status.Text="Última tentativa recuperada. Confira os caminhos e reinicie a análise.";}}catch{}
  }
@@ -82,8 +89,26 @@ public class Studio:Form {
  File.Move(tmp,dst);
  }finally{if(File.Exists(tmp))File.Delete(tmp);}
  });
- done=true;status.Text="Concluído. JSON salvo em "+dst;
+ done=true;last=dst;status.Text="Concluído. JSON salvo em "+dst;
  try{File.Delete(state);}catch{}
+ }catch(Exception e){status.Text=e.Message;}
+ finally{busy=false;foreach(Control c in Controls)c.Enabled=true;show.Enabled=done;}
+ }
+ public async Task Export(string file){
+ busy=true;foreach(Control c in Controls)c.Enabled=c==status;
+ bool done=false;
+ try{
+ string src=Path.GetFullPath(input.Text),json=Path.GetFullPath(output.Text),dst=Path.GetFullPath(file);
+ if(!File.Exists(src)||!File.Exists(json))throw new Exception("Escolha o vídeo e o JSON já analisado no modo câmera.");
+ var info=new ProcessStartInfo(Path.Combine(root,"node.exe"),"after.cjs \""+json+"\" \""+src+"\" \""+dst+"\""){UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=root,RedirectStandardError=true,StandardErrorEncoding=System.Text.Encoding.UTF8};
+ info.EnvironmentVariables.Remove("NODE_OPTIONS");info.EnvironmentVariables.Remove("NODE_PATH");
+ status.Text="Exportando para After…";
+ await Task.Run(()=>{
+ using(var p=Process.Start(info)){
+ string error=p.StandardError.ReadToEnd().Trim();p.WaitForExit();
+ if(p.ExitCode!=0)throw new Exception(error.Length>0?error:"Não foi possível exportar.");}
+ });
+ done=true;last=dst;status.Text="Script salvo em "+dst+"\nNo After, use Arquivo > Scripts > Executar arquivo de script.";
  }catch(Exception e){status.Text=e.Message;}
  finally{busy=false;foreach(Control c in Controls)c.Enabled=true;show.Enabled=done;}
  }

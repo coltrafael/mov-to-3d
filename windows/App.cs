@@ -35,14 +35,14 @@ public class Studio:Form {
  AddSupport("Apoiar MOV.3D","https://github.com/davisoare55/mov-to-3d#support");
  AddSupport("LETR Pro","https://apps.apple.com/app/id6771157732");
  help.Click+=(s,e)=>support.Show(help,new Point(0,help.Height));
- put(new Label(),"Vídeos 16:9  ·  Vídeo inteiro  ·  Escala relativa  ·  Processamento local",26,66,620,27);
+ put(new Label(),"Qualquer formato  ·  Vídeo inteiro  ·  Escala relativa  ·  Processamento local",26,66,620,27);
  put(input,"",28,105,442,30);put(pick,"Escolher vídeo",483,101,150,34);
  put(output,"",28,153,442,30);put(save,"Salvar como…",483,149,150,34);
  put(mode,"",28,201,605,32);mode.DropDownStyle=ComboBoxStyle.DropDownList;
  mode.Items.AddRange(new object[]{"Câmera 3D e nuvem de pontos  ·  cilindro vermelho opcional","Placa 3D com quatro marcadores coloridos","Plano 2D por retângulo"});
  put(roi,"120 55 239 159",28,246,153,30);
  var hint=new Label();put(hint,"",193,245,442,50);
- mode.SelectedIndexChanged+=(s,e)=>{roi.Visible=mode.SelectedIndex==2;after.Visible=mode.SelectedIndex==0;hint.Text=new[]{"Use uma cena com textura e deslocamento da câmera.","Marcadores amarelo, verde, magenta e ciano. Veja LEIA.txt.","X, Y, largura e altura na grade 480 × 270. Mínimo 48 × 48."}[mode.SelectedIndex];};mode.SelectedIndex=0;
+ mode.SelectedIndexChanged+=(s,e)=>{roi.Visible=mode.SelectedIndex==2;after.Visible=mode.SelectedIndex==0;hint.Text=new[]{"Use uma cena com textura e deslocamento da câmera.","Marcadores amarelo, verde, magenta e ciano. Veja LEIA.txt.","X, Y, largura e altura, com o lado maior do vídeo valendo 480. Mínimo 48 × 48."}[mode.SelectedIndex];};mode.SelectedIndex=0;
  put(go,"Analisar e salvar JSON",28,303,300,44);go.BackColor=Color.FromArgb(19,108,104);
  put(show,"Abrir pasta do resultado",340,303,292,44);show.Enabled=false;
  put(after,"Exportar para After",28,357,604,44);
@@ -73,23 +73,31 @@ public class Studio:Form {
  if(mode.SelectedIndex==1)args+=" plate";
  if(mode.SelectedIndex==2){
  var a=Array.ConvertAll(roi.Text.Split(new[]{' '},StringSplitOptions.RemoveEmptyEntries),int.Parse);
- if(a.Length!=4||a[0]<0||a[1]<0||a[2]<48||a[3]<48||a[0]>480-a[2]||a[1]>270-a[3])throw new Exception("Retângulo inválido.");
+ if(a.Length!=4||a[0]<0||a[1]<0||a[2]<48||a[3]<48||a[0]>480-a[2]||a[1]>480-a[3])throw new Exception("Retângulo inválido.");
  args+=" "+string.Join(" ",a);}
  string tmp=dst+"."+Guid.NewGuid().ToString("N")+".part";
  Directory.CreateDirectory(Path.GetDirectoryName(state));File.WriteAllLines(state,new[]{src,dst,mode.SelectedIndex.ToString(),roi.Text});
  var info=new ProcessStartInfo(Path.Combine(root,"node.exe"),args){UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=root};
- info.EnvironmentVariables.Remove("NODE_OPTIONS");info.EnvironmentVariables.Remove("NODE_PATH");info.EnvironmentVariables["MOV3D_OUTPUT"]=tmp;
+ info.EnvironmentVariables.Remove("NODE_OPTIONS");info.EnvironmentVariables.Remove("NODE_PATH");info.EnvironmentVariables["MOV3D_OUTPUT"]=tmp;info.RedirectStandardOutput=true;
+ string measured="";
  status.Text="Analisando… A duração depende do vídeo.";
  await Task.Run(()=>{
  try{
  using(var p=Process.Start(info)){
+ p.OutputDataReceived+=(s,e)=>{if(e.Data!=null&&e.Data.StartsWith("Measured "))measured=e.Data;};p.BeginOutputReadLine();
  if(!p.WaitForExit(timeout)){p.Kill();p.WaitForExit();throw new Exception("Tempo esgotado. Tente um trecho mais curto.");}
+ p.WaitForExit();
+ if(p.ExitCode==4)throw new Exception("A imagem tem pouca textura para rastrear.");
+ if(p.ExitCode==5)throw new Exception("A câmera quase não se moveu. É preciso deslocamento para medir a profundidade.");
+ if(p.ExitCode==6)throw new Exception("A câmera se perdeu. Causas comuns: câmera que só gira, muita coisa em movimento, fumaça, desfoque ou cortes. Tente um trecho mais curto.");
  if(p.ExitCode==124)throw new Exception("Tempo esgotado no rastreamento.");
+ if(p.ExitCode==3)throw new Exception("O retângulo não cabe neste vídeo. O lado maior vale 480.");
  if(p.ExitCode!=0||!File.Exists(tmp))throw new Exception("Não foi possível analisar. Confira o formato do vídeo, a textura e o modo escolhido.");}
  File.Move(tmp,dst);
  }finally{if(File.Exists(tmp))File.Delete(tmp);}
  });
  done=true;last=dst;status.Text="Concluído. JSON salvo em "+dst;
+ var n=measured.Split(' ');if(n.Length==3&&n[1]!=n[2])status.Text="Concluído em parte: câmera medida em "+n[1]+" de "+n[2]+" quadros.\nJSON salvo em "+dst;
  try{File.Delete(state);}catch{}
  }catch(Exception e){status.Text=e.Message;}
  finally{busy=false;foreach(Control c in Controls)c.Enabled=true;show.Enabled=done;}

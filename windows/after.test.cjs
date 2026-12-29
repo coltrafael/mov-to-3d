@@ -11,10 +11,13 @@ Output #0, rawvideo, to 'NUL':
 const stats=(n,tick=1001,base=30000)=>Array.from({length:n},(_,i)=>`${i*tick+500} 1/${base}`).join('\r\n')
 processApi.spawnSync=(bin,args)=>{
  assert.equal(args[args.indexOf('-protocol_whitelist')+1],'file')
- return info.fail?{status:1,stderr:'',stdout:''}:{status:0,stderr:log(info),stdout:stats(info.n)}
+ return info.fail?{status:1,stderr:'',stdout:''}:{status:0,stderr:info.log??log(info),stdout:info.stdout??stats(info.n)}
 }
-const {parse,scene,script,run}=require('./after.cjs')
+const {timing,scene,script,run}=require('./after.cjs')
+const {inspect,grid}=require('./decoder.cjs')
 processApi.spawnSync=spawnSync
+// Same path as the real app: FFmpeg log and frame stamps in, size and times out.
+function parse(opts,stdout){info={...opts,stdout};return timing(inspect('x.mp4',[]))}
 
 const mul=(A,B)=>[0,1,2].flatMap(r=>[0,1,2].map(c=>[0,1,2].reduce((s,k)=>s+A[3*r+k]*B[3*k+c],0)))
 const rx=a=>[1,0,0,0,Math.cos(a),-Math.sin(a),0,Math.sin(a),Math.cos(a)]
@@ -22,15 +25,15 @@ const ry=a=>[Math.cos(a),0,Math.sin(a),0,1,0,-Math.sin(a),0,Math.cos(a)]
 const rz=a=>[Math.cos(a),-Math.sin(a),0,Math.sin(a),Math.cos(a),0,0,0,1]
 const close=(a,b,e=1e-6)=>assert.ok(Math.abs(a-b)<e,a+' != '+b)
 // Known world-to-camera poses and points on the 480 x 270 grid.
-function synthetic(n=12){
+function synthetic(n=12,[W,H]=[480,270]){
  const cloud=[]
  for(let i=0;i<120;i++)cloud.push([(i%12-5.5)*.22,(Math.floor(i/12)-4.5)*.14,3+(i*7%11)*.2])
  const frames=Array.from({length:n},(_,i)=>({C:[i*.05,-i*.02,i*.03],R:mul(rz(i*.02),mul(rx(-i*.01),ry(-i*.03))),inliers:99}))
- return {f:432,scale:'relative',cloud,frames}
+ return {f:432,width:W,height:H,scale:'relative',cloud,frames}
 }
 function pixel(d,i,X){
  const {C,R}=d.frames[i],q=[0,1,2].map(r=>[0,1,2].reduce((s,k)=>s+R[3*r+k]*(X[k]-C[k]),0))
- return [240+d.f*q[0]/q[2],135+d.f*q[1]/q[2]]
+ return [d.width/2+d.f*q[0]/q[2],d.height/2+d.f*q[1]/q[2]]
 }
 // Minimal After Effects: records what the generated script really builds.
 function after(code,exists=true){
@@ -54,11 +57,11 @@ function after(code,exists=true){
   MarkerValue:function(c){this.comment=c},AutoOrientType:{NO_AUTO_ORIENT:'none'},KeyframeInterpolationType:{LINEAR:'linear',HOLD:'hold'}})
  return result
 }
-const video=(n,opts={})=>parse(log(opts),stats(n))
+const video=(n,opts={})=>parse(opts,stats(n))
 
 test('nulls land on the measured pixels through the exported camera',()=>{
- for(const [w,h] of [[1920,1080],[3840,2160],[480,270]]){
-  const d=synthetic(),ae=after(script(scene(d,video(12,{w,h}),'C:/take.mp4')))
+ for(const [w,h] of [[1920,1080],[3840,2160],[480,270],[1080,1920],[1080,1080],[1440,1080],[2048,858]]){
+  const d=synthetic(12,grid(w,h)),ae=after(script(scene(d,video(12,{w,h}),'C:/take.mp4')))
   assert.deepEqual([ae.w,ae.h,ae.par,ae.open,ae.done],[w,h,1,true,true])
   const cam=ae.layers.find(l=>l.kind==='camera'),nulls=ae.layers.filter(l=>l.kind==='null')
   assert.equal(cam.autoOrient,'none');assert.equal(nulls.length,30)
@@ -66,7 +69,7 @@ test('nulls land on the measured pixels through the exported camera',()=>{
   const pos=cam.property('ADBE Position').keys,rot=cam.property('ADBE Orientation').keys,zoom=cam.property('ADBE Camera Zoom').value
   assert.equal(pos.length,12)
   for(let i=0;i<12;i++){
-   const wanted=d.cloud.map(X=>pixel(d,i,X).map(v=>v*w/480))
+   const wanted=d.cloud.map(X=>pixel(d,i,X).map((v,k)=>k?h/2+(v-d.height/2)*w/d.width:v*w/d.width))
    const [a,b,c]=rot[i][1].map(v=>v*Math.PI/180),M=mul(rx(a),mul(ry(b),rz(c)))
    close(pos[i][0],i*1001/30000,1e-12)
    for(const l of nulls){
@@ -80,12 +83,38 @@ test('nulls land on the measured pixels through the exported camera',()=>{
   }
  }
 })
+test('long shots keep nulls in view from start to end',()=>{
+ const n=100,d=synthetic(n)
+ d.frames=d.frames.map((_,i)=>({C:[i*.1,0,0],R:[1,0,0,0,1,0,0,0,1]}))
+ d.frames[50]=null;d.cloud=[];d.seen=[]
+ for(let k=0;k<400;k++){const X=[k*.03-1,(k*7%11-5)*.1,3+k%3];const s=d.frames.flatMap((p,i)=>p&&Math.abs(432*(X[0]-p.C[0])/X[2])<235?[i]:[]);if(s.length){d.cloud.push(X);d.seen.push([s[0],s.at(-1)])}}
+ const s=scene(d,video(n),'x')
+ assert.ok(s.points.length>10&&s.points.length<=130)
+ s.pos.forEach(C=>assert.ok(s.points.filter(P=>Math.abs(s.zoom*(P[0]-C[0])/(P[2]-C[2]))<s.w/2).length>=5))
+ assert.throws(()=>scene({...d,seen:[[0,1]]},video(n),'x'),/danificado/)
+})
+test('the scene starts at the default camera with its middle on the comp center',()=>{
+ const d=synthetic(),A=mul(rx(.4),ry(1.1)),shift=[5,-3,8]
+ // The same shot in any other world frame must give the same composition.
+ const T=X=>[0,1,2].map(r=>[0,1,2].reduce((s,k)=>s+A[3*r+k]*X[k],0)+shift[r]),At=[0,1,2].flatMap(r=>[0,1,2].map(c=>A[3*c+r]))
+ const other={...d,cloud:d.cloud.map(T),frames:d.frames.map(p=>({C:T(p.C),R:mul(p.R,At)}))}
+ const a=scene(d,video(12),'x'),b=scene(other,video(12),'x')
+ ;[960,540,-a.zoom].forEach((v,k)=>close(a.pos[0][k],v));a.rot[0].forEach(v=>close(v,0))
+ const z=a.points.map(p=>p[2]).sort((x,y)=>x-y)
+ assert.ok(z[0]<0&&z.at(-1)>0&&z[0]>-a.zoom)
+ a.pos.flat().forEach((v,i)=>close(v,b.pos.flat()[i],1e-5));a.rot.flat().forEach((v,i)=>close(v,b.rot.flat()[i],1e-5))
+})
+test('deep scenes stay compact',()=>{
+ const d=synthetic();d.cloud=d.cloud.map(([x,y],i)=>{const z=i%3?3:12;return [x*z/4,y*z/4,z]})
+ const s=scene(d,video(12),'x'),far=Math.max(...s.points.map(p=>p[2]+s.zoom))
+ close(far,1.25*s.zoom);close(s.pos[0][2],-s.zoom)
+})
 test('orientation survives a 90 degree pan',()=>{
  for(const angle of [Math.PI/2,-Math.PI/2]){
-  const d=synthetic(1);d.frames[0]={C:[0,0,0],R:mul(rz(.3),ry(angle))}
-  const X=[0,1,2].map(k=>d.frames[0].R[6+k]*3);d.cloud=[X]
-  const [a,b,c]=scene(d,video(1),'x').rot[0].map(v=>v*Math.PI/180)
-  mul(rx(a),mul(ry(b),rz(c))).forEach((v,i)=>close(v,d.frames[0].R[3*(i%3)+Math.floor(i/3)]))
+  const d=synthetic(2);d.frames=[{C:[0,0,0],R:[1,0,0,0,1,0,0,0,1]},{C:[0,0,0],R:mul(rz(.3),ry(angle))}]
+  const X=[0,1,2].map(k=>d.frames[1].R[6+k]*3+(k===2?.5:0));d.cloud=[X]
+  const [a,b,c]=scene(d,video(2),'x').rot[1].map(v=>v*Math.PI/180)
+  mul(rx(a),mul(ry(b),rz(c))).forEach((v,i)=>close(v,d.frames[1].R[3*(i%3)+Math.floor(i/3)]))
  }
 })
 test('unmeasured frames get no keys, a hold and a marker',()=>{
@@ -107,17 +136,29 @@ test('frame rate, anamorphic size and variable timing',()=>{
  assert.equal(video(3,{fps:'25'}).fps,25)
  const hdv=video(2,{w:1440,sar:'4:3'});assert.deepEqual([hdv.w,hdv.h],[1920,1080])
  // Matroska rounds to milliseconds: keep the exact grid.
- assert.deepEqual(parse(log({fps:'30'}),'0 1/1000\n33 1/1000\n67 1/1000').times,[0,1/30,2/30])
- assert.deepEqual(parse(log({fps:'30'}),'0 1/1000\n33 1/1000\n167 1/1000').times,[0,.033,.167])
- assert.throws(()=>parse(log({}),'0 1/30\n0 1/30'),/fora de ordem/)
- assert.throws(()=>parse('','0 1/30'),/resolução/)
+ assert.deepEqual(parse({fps:'30'},'0 1/1000\n33 1/1000\n67 1/1000').times,[0,1/30,2/30])
+ assert.deepEqual(parse({fps:'30'},'0 1/1000\n33 1/1000\n167 1/1000').times,[0,.033,.167])
+ assert.throws(()=>parse({},'0 1/30\n0 1/30'),/fora de ordem/)
+ assert.throws(()=>parse({log:''},'0 1/30'),/resolução/)
+})
+test('analysis grid follows the aspect ratio',()=>{
+ for(const [w,h] of [[1920,1080],[3840,2160],[1280,720]])assert.deepEqual(grid(w,h),[480,270])
+ assert.deepEqual(grid(1080,1920),[270,480]);assert.deepEqual(grid(1080,1080),[480,480]);assert.deepEqual(grid(1440,1080),[480,360])
+ for(const [w,h] of [[2048,858],[1998,1080],[1366,768],[848,480],[1920,1088],[1206,2622]]){
+  const [W,H]=grid(w,h)
+  assert.ok(Math.max(W,H)<=480&&Math.max(W,H)>=440)
+  assert.ok(Math.abs(W*h/(H*w)-1)<.002,w+'x'+h)
+ }
 })
 test('bad inputs are refused',()=>{
  const d=synthetic(),ok=video(12)
  assert.throws(()=>scene({frames:[{observed:[]}]},ok,'x'),/modo câmera/)
  assert.throws(()=>scene({...d,cloud:[[1,null,2]]},ok,'x'),/danificado/)
  assert.throws(()=>scene(d,video(11),'x'),/11 quadros/)
- assert.throws(()=>scene(d,video(12,{w:1080,h:1920}),'x'),/16:9/)
+ assert.throws(()=>scene(d,video(12,{w:1080,h:1920}),'x'),/outro formato/)
+ const old=synthetic();delete old.width;delete old.height
+ assert.equal(scene(old,ok,'x').zoom,1728)
+ assert.throws(()=>scene(old,video(12,{w:1080,h:1920}),'x'),/outro formato/)
  assert.throws(()=>scene(d,video(12,{fps:'120'}),'x'),/não aceita/)
  assert.throws(()=>scene({...d,frames:d.frames.map(()=>null)},ok,'x'),/nenhum quadro/)
 })

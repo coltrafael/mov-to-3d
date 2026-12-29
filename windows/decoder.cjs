@@ -1,8 +1,8 @@
-const {spawn}=require('node:child_process')
+const {spawn,spawnSync}=require('node:child_process')
 const bin=process.platform==='win32'?require('node:path').join(__dirname,'ffmpeg.exe'):'ffmpeg'
-module.exports=async function* decode(input,format){
- const size=480*270*(format==='gray'?1:3)
- const child=spawn(bin,['-v','error','-nostdin','-protocol_whitelist','file','-i',input,'-vf','scale=480:270','-fps_mode','passthrough','-pix_fmt',format,'-f','rawvideo','pipe:1'],{windowsHide:true,stdio:['ignore','pipe','inherit']})
+module.exports=async function* decode(input,format,[W,H]=[480,270]){
+ const size=W*H*(format==='gray'?1:3)
+ const child=spawn(bin,['-v','error','-nostdin','-protocol_whitelist','file','-i',input,'-vf',`scale=${W}:${H}`,'-fps_mode','passthrough','-pix_fmt',format,'-f','rawvideo','pipe:1'],{windowsHide:true,stdio:['ignore','pipe','inherit']})
  let failure
  child.on('error',err=>{failure=err})
  const closed=new Promise(resolve=>child.once('close',resolve))
@@ -21,3 +21,32 @@ module.exports=async function* decode(input,format){
   await closed
  }
 }
+// Runs FFmpeg to a null output. Its log describes the stream after rotation metadata.
+function inspect(input,args){
+ const p=spawnSync(bin,['-hide_banner','-nostdin','-y','-protocol_whitelist','file','-i',input,'-fps_mode','passthrough',...args,'-f','rawvideo',process.platform==='win32'?'NUL':'/dev/null'],{windowsHide:true,encoding:'utf8',maxBuffer:2**28})
+ if(p.error||p.status!==0)throw Error('Não foi possível ler o vídeo.')
+ const line=p.stderr.slice(p.stderr.indexOf('Output #0')).split(/\r?\n/).find(s=>/Stream #0:0.*Video:/.test(s))||''
+ const size=line.match(/, (\d+)x(\d+)/),sar=line.match(/SAR (\d+):(\d+)/)
+ if(!size)throw Error('Não foi possível ler a resolução do vídeo.')
+ return {w:Math.round(size[1]*(sar?sar[1]/sar[2]:1)),h:+size[2],line,stdout:p.stdout}
+}
+// Analysis grid: longest side up to 480, any aspect ratio. 16:9 gives 480 x 270.
+function grid(w,h){
+ let best
+ for(let long=480;long>=440;long--){
+  const [W,H]=w>=h?[long,Math.round(long*h/w)]:[Math.round(long*w/h),long]
+  const error=Math.abs(W*h/(H*w)-1)
+  if(!best||error<best.error)best={size:[W,H],error}
+  if(error<.0006)break
+ }
+ return best.size
+}
+// The bundled FFmpeg returns unstable pixels for -pix_fmt gray, so convert from rgb24 here.
+module.exports.luma=rgb=>{
+ const y=Buffer.alloc(rgb.length/3)
+ for(let k=0,j=0;k<y.length;k++,j+=3)y[k]=(77*rgb[j]+150*rgb[j+1]+29*rgb[j+2]+128)>>8
+ return y
+}
+module.exports.inspect=inspect
+module.exports.grid=grid
+module.exports.gridOf=input=>{const {w,h}=inspect(input,['-frames:v','1']);return grid(w,h)}

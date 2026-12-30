@@ -16,7 +16,37 @@ Copyright (2025) Bytedance Ltd. and/or its affiliates. https://github.com/DepthA
 Conversão para ONNX por Reveric, distribuída por looplj: https://huggingface.co/looplj/video-depth-anything-small-onnx
 Aviso da conversão: exportação ONNX com tamanho de imagem variável; pesos FP32 sem alteração.
 
-Todos são distribuídos sob a licença Apache 2.0, a seguir.
+Todos os modelos acima são distribuídos sob a licença Apache 2.0, a seguir. O modelo abaixo tem outra licença.
+
+Metric3D v2 ViT-Small (normal.onnx, baixado pelo app a pedido; não vem no instalador)
+https://github.com/YvanYin/Metric3D
+Conversão para ONNX por onnx-community, marcada CC0-1.0: https://huggingface.co/onnx-community/metric3d-vit-small
+Licença do Metric3D (BSD 2-Clause):
+
+Copyright (c) 2024, Wei Yin and Mu Hu
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+A seguir, a licença Apache 2.0 dos demais modelos.
 
                                  Apache License
                            Version 2.0, January 2004

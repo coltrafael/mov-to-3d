@@ -11,9 +11,8 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Shapes;
-using Microsoft.Win32;
 using Path=System.IO.Path;
-// Objects: what detect.cjs finds, what follow.cjs writes, and their part of the window.
+// Objects: what detect.cjs finds, what follow.cjs writes, and how they are chosen, drawn and tracked.
 
 class Found {public string Label,Name,Shape;public double[] Box;public double[][] Outline;}
 // Guess: the position was predicted while the object entered or left the picture, not measured.
@@ -35,6 +34,12 @@ class Item {
  public double[][] Outline;
  public Tracked Result;
  public bool Renamed;
+ // In the project as it is here: leaving does not lose it, even while it waits to be tracked again.
+ public bool Stored;
+ // The shape was changed after tracking and the choice goes into the project. Kept: what was measured with the earlier shape.
+ public bool Reshaped;
+ public Tracked Kept;
+ public Item Copy(){return (Item)MemberwiseClone();}
  // Where this object is in frame i, if known.
  public double[] BoxAt(int i){return Result==null?(i==Frame?Box:null):Result.Frames[i]==null?null:Result.Frames[i].Box;}
  // Keeps what is needed to track again: the box of the measured frame nearest to "near".
@@ -93,28 +98,14 @@ class ObjectFile {
   }
   return o;
  }
- // Saved next to a video, newest first.
- public static List<string> Saved(string video){
-  var found=new List<string>();
-  try{
-   string name=Path.GetFileName(video)+".mov3d.objetos";
-   foreach(var f in Directory.GetFiles(Path.GetDirectoryName(video),"*.json")){
-    var n=Path.GetFileName(f);
-    if(n.StartsWith(name,StringComparison.OrdinalIgnoreCase)&&System.Text.RegularExpressions.Regex.IsMatch(n.Substring(name.Length),@"^( \(\d+\))?\.json$",System.Text.RegularExpressions.RegexOptions.IgnoreCase))found.Add(f);
-   }
-   found.Sort((a,b)=>System.IO.File.GetLastWriteTimeUtc(b).CompareTo(System.IO.File.GetLastWriteTimeUtc(a)));
-  }catch{}
-  return found;
- }
- // A copy of the file with only these objects, under their present names.
- public string Filtered(IList<Item> keep,ICollection<int> drop){
-  var d=(Dictionary<string,object>)Json.Read(System.IO.File.ReadAllText(File,Encoding.UTF8));
+ // The text of an objects file with the items' present names. only: without the objects that are not in the list.
+ public static string Named(string file,IList<Item> items,bool only){
+  var d=(Dictionary<string,object>)Json.Read(System.IO.File.ReadAllText(file,Encoding.UTF8));
   var left=new List<object>();
   foreach(Dictionary<string,object> j in (object[])d["objects"]){
    int id=(int)Json.Number(j["id"]);
-   var item=keep.FirstOrDefault(i=>i.Id==id);
-   if(drop==null?item==null:drop.Contains(id))continue;
-   if(item!=null)j["name"]=item.Name;
+   var item=items.FirstOrDefault(i=>i.Id==id);
+   if(item!=null)j["name"]=item.Name;else if(only)continue;
    left.Add(j);
   }
   d["objects"]=left.ToArray();
@@ -122,9 +113,10 @@ class ObjectFile {
  }
 }
 
-// The wireframe over the object. Only the front is drawn. Yellow shows the spin, and only a measured one.
+// The wireframe over the object, in its color. Only the front is drawn. White shows the spin, and only a measured one.
 static class Mesh {
- static readonly Pen Line=Pen(Theme.Accent,1.1),Edge=Pen(Theme.Accent,1.8),Mark=Pen(Theme.Yellow,2.4);
+ static Pen Line,Edge;
+ static readonly Pen Mark=Pen(Theme.Spin,2.4);
  static Pen Pen(Brush b,double w){var p=new Pen(b,w){StartLineCap=PenLineCap.Round,EndLineCap=PenLineCap.Round};p.Freeze();return p;}
  struct V {
   public double X,Y,Z;
@@ -147,9 +139,10 @@ static class Mesh {
  }
  static V Around(double angle,double radius,double y){return new V(radius*Math.Cos(angle),y,radius*Math.Sin(angle));}
 
- public static void Draw(DrawingContext g,Rect area,ObjectFile file,Tracked o,int frame){
+ public static void Draw(DrawingContext g,Rect area,ObjectFile file,Tracked o,int frame,Brush color,bool strong){
   var f=o.Frames[frame];
   if(f==null)return;
+  Line=Pen(color,strong?1.8:1.1);Edge=Pen(color,strong?2.8:1.8);
   // A predicted position is drawn faded.
   if(f.Guess)g.PushOpacity(.4);
   Solid(g,area,file,o,f);
@@ -311,66 +304,66 @@ static class Mesh {
 
 public partial class Studio {
  readonly List<Item> items=new List<Item>();
- readonly HashSet<int> removed=new HashSet<int>();
  readonly CheckBox mesh=Theme.Check(T.Mesh);
  ObjectFile objects;
  List<Found> found;
  Child detector,tracker;
  int foundFrame,nextId=1,trackObject,trackOf,trackFrame,trackTotal;
+ double trackShare;
  bool trackSlow;
  bool picking;
  string objectNote,objectWarning,trackStep,trackPartial;
  readonly HashSet<int> trackSeen=new HashSet<int>();
- static readonly string[] Shapes={"cylinder","ball","box","other"};
+ internal static readonly string[] Shapes={"cylinder","ball","box","other"};
  static string ShapeName(string shape){return shape=="cylinder"?T.Cylinder:shape=="ball"?T.Ball:shape=="box"?T.BoxShape:T.Other;}
- static Brush ColorOf(Item item){return Theme.Objects[(item.Id-1)%Theme.Objects.Length];}
  // Objects show over a tracked camera, or with a camera that stands still.
  bool ObjectsOn{get{return video!=null&&(state==State.Result||state==State.Ready);}}
  List<Item> Followed{get{return items.Where(i=>i.Result!=null&&i.Result.Count>0).ToList();}}
 
  void ClearObjects(){
-  SaveNames();
   if(detector!=null){detector.Kill();detector=null;}
-  items.Clear();removed.Clear();objects=null;found=null;picking=false;objectNote=objectWarning=null;nextId=1;screen.Cursor=null;
+  items.Clear();objects=null;found=null;picking=false;objectNote=objectWarning=null;nextId=1;screen.Cursor=null;
  }
 
  // ---- saved results ----
- // Reads the newest file that fits the camera. Older or damaged ones only give a warning.
+ // What the project holds. Objects measured with another camera only keep their places; a damaged entry gives a warning.
+ // Removed objects stay in the file and are listed in the project.
  void LoadObjects(){
-  objects=null;objectWarning=null;removed.Clear();
-  var files=ObjectFile.Saved(videoPath);
-  var recent=Recents.Find(videoPath);
-  if(recent!=null&&recent.objects!=null&&File.Exists(recent.objects)&&!files.Contains(recent.objects,StringComparer.OrdinalIgnoreCase))files.Insert(0,recent.objects);
-  ObjectFile fit=null,old=null;bool damaged=false;
-  foreach(var file in files)try{
-   var o=ObjectFile.Load(file,video);
-   if(o.Fits(track)){fit=o;break;}
-   if(old==null)old=o;
-  }catch{damaged=true;}
-  if(damaged)objectWarning=T.BadObjects;
+  objects=null;objectWarning=null;
+  ObjectFile fit=null,old=null;
+  if(project!=null&&project.Objects!=null)try{
+   var o=ObjectFile.Load(project.At(project.Objects),video);
+   if(o.Fits(track))fit=o;else old=o;
+  }catch{objectWarning=T.BadObjects;}
   var use=fit??(items.Count==0&&track!=null?old:null);
-  if(use==null){foreach(var i in items)i.Forget(frame);return;}
+  if(use==null){foreach(var i in items){i.Forget(frame);i.Kept=null;}return;}
   items.Clear();
   foreach(var t in use.Objects){
-   var item=new Item{Id=t.Id,Name=t.Name,Fallback=t.Name,Shape=t.Shape,Result=t};
-   if(fit==null)item.Forget(0);
-   if(item.Box!=null||item.Result!=null)items.Add(item);
+   if(project.Removed.Contains(t.Id))continue;
+   var item=new Item{Id=t.Id,Name=t.Name,Fallback=t.Name,Shape=t.Shape,Result=t,Stored=true};
+   // A shape changed and saved without tracking again: the measured result stays aside.
+   var next=project.NewShapes.FirstOrDefault(n=>n.Id==t.Id);
+   if(next!=null&&next.Shape!=t.Shape&&next.Frame>=0&&next.Frame<video.Count){
+    item.Result=null;item.Kept=t;item.Reshaped=true;item.Shape=next.Shape;item.Frame=next.Frame;item.Box=next.Box;item.Point=next.Point;
+    item.Outline=t.Frames[next.Frame]==null?null:t.Frames[next.Frame].Outline;
+   }
+   if(fit==null){item.Forget(0);item.Kept=null;}
+   if(item.Box!=null||item.Result!=null||item.Kept!=null)items.Add(item);
   }
   nextId=items.Count==0?1:items.Max(i=>i.Id)+1;
   if(fit!=null)objects=fit;else objectWarning=T.OldObjects;
  }
- void Rewrite(){
-  if(objects==null)return;
-  try{
-   var tmp=objects.File+"."+Guid.NewGuid().ToString("N")+".part";
-   File.WriteAllText(tmp,objects.Filtered(items,removed),new UTF8Encoding(false));
-   File.Replace(tmp,objects.File,null);
-  }catch{objectWarning=T.NamesNotSaved;}
- }
+ // New names go into the work copy of the objects, and from there into the project.
  void SaveNames(){
   if(!items.Any(i=>i.Renamed))return;
-  Rewrite();
   foreach(var i in items)i.Renamed=false;
+  if(project==null||project.Objects==null)return;
+  try{
+   var file=project.At(project.Objects);var tmp=file+".part";
+   File.WriteAllText(tmp,ObjectFile.Named(file,items,false),new UTF8Encoding(false));
+   File.Replace(tmp,file,null);
+   Changed();
+  }catch{objectWarning=T.NamesNotSaved;}
  }
 
  // ---- choosing ----
@@ -417,12 +410,21 @@ public partial class Studio {
   if(found!=null&&foundFrame!=where)found=null;
   var name=f.Name;
   for(int n=2;items.Any(i=>string.Equals(i.Name,name,StringComparison.CurrentCultureIgnoreCase));n++)name=f.Name+" "+n;
-  while(items.Any(i=>i.Id==nextId)||removed.Contains(nextId))nextId++;
-  items.Add(new Item{Id=nextId++,Name=name,Fallback=name,Shape=f.Shape,Frame=where,Box=f.Box,Outline=f.Outline,Point=at==null?null:new[]{at.Value.X,at.Value.Y}});
+  Record(string.Format(T.StepPick,name),()=>{
+   while(items.Any(i=>i.Id==nextId)||project!=null&&project.Removed.Contains(nextId))nextId++;
+   colors.Remove("obj:"+nextId);
+   items.Add(new Item{Id=nextId++,Name=name,Fallback=name,Shape=f.Shape,Frame=where,Box=f.Box,Outline=f.Outline,Point=at==null?null:new[]{at.Value.X,at.Value.Y}});
+  });
+  selected="obj:"+items[items.Count-1].Id;exportTab=false;
  }
+ Item ItemAt(string key){return items.FirstOrDefault(i=>"obj:"+i.Id==key);}
  void Remove(Item item){
-  items.Remove(item);
-  if(item.Result!=null||objects!=null){removed.Add(item.Id);Rewrite();}
+  Record(string.Format(T.StepRemove,item.Name),()=>{
+   items.Remove(item);
+   if(project!=null&&project.Objects!=null){project.Removed.Add(item.Id);Changed();}
+  });
+  if(selected=="obj:"+item.Id)selected=items.Count>0?"obj:"+items[0].Id:"objects";
+  hidden.Remove("obj:"+item.Id);
   DrawPanel();Refresh(true);
  }
  // The chosen object that covers the same place as a finding.
@@ -436,37 +438,56 @@ public partial class Studio {
  }
  static bool Inside(Found f,Point p){return p.X>=f.Box[0]&&p.Y>=f.Box[1]&&p.X<=f.Box[2]&&p.Y<=f.Box[3];}
  void ScreenClick(Point p){
-  if(!ObjectsOn||shown!=frame||detector!=null||export!=null)return;
-  if(picking){picking=false;screen.Cursor=null;Detect(p);return;}
-  if(found==null||foundFrame!=frame)return;
-  // Of the boxes under the pointer, the smallest one.
-  var hit=found.Where(f=>Inside(f,p)).OrderBy(f=>(f.Box[2]-f.Box[0])*(f.Box[3]-f.Box[1])).FirstOrDefault();
-  if(hit==null)return;
-  var chosen=Chosen(hit);
-  if(chosen!=null)Remove(chosen);else{Add(hit,foundFrame,null);DrawPanel();Refresh(true);}
+  if(!ObjectsOn||shown!=frame||ShowingMap)return;
+  // While corners are placed, and on a surface when its panel is open, the click is for the surfaces.
+  if(!picking&&(placing||SurfacePanel)&&SurfaceClick(p))return;
+  if(p.X<0||p.Y<0||p.X>1||p.Y>1)return;
+  bool free=detector==null&&export==null;
+  if(picking){if(free){picking=false;screen.Cursor=null;Detect(p);}return;}
+  // While there are findings, a click chooses one, or lets go of one that was not tracked yet.
+  if(free&&found!=null&&foundFrame==frame){
+   // Of the boxes under the pointer, the smallest one.
+   var hit=found.Where(f=>Inside(f.Box,p)).OrderBy(f=>Area(f.Box)).FirstOrDefault();
+   if(hit!=null){
+    var chosen=Chosen(hit);
+    if(chosen==null){Add(hit,foundFrame,null);DrawPanel();Refresh(true);}
+    else if(chosen.Result==null&&!chosen.Reshaped)Remove(chosen);
+    else Select("obj:"+chosen.Id);
+    return;
+   }
+  }
+  // Otherwise a click on an object chooses its layer.
+  var under=items.Where(i=>!hidden.Contains("obj:"+i.Id)&&i.BoxAt(frame)!=null&&Inside(i.BoxAt(frame),p)).OrderBy(i=>Area(i.BoxAt(frame))).FirstOrDefault();
+  if(under!=null)Select("obj:"+under.Id);else SurfaceClick(p);
  }
+ static bool Inside(double[] box,Point p){return p.X>=box[0]&&p.Y>=box[1]&&p.X<=box[2]&&p.Y<=box[3];}
+ static double Area(double[] box){return (box[2]-box[0])*(box[3]-box[1]);}
  void Pick(bool on){
   picking=on;screen.Cursor=on?Cursors.Cross:null;
-  if(on)Play(false);
+  if(on){placing=false;placed.Clear();}
+  if(on){Play(false);viewed=null;sceneTab=false;tool=0;selected="objects";exportTab=false;}
   objectNote=on?T.ClickObject:null;
-  DrawPanel();
+  DrawPanel();Refresh(true);
  }
 
  // ---- drawing on the preview ----
  void DrawObjects(DrawingContext g,Rect area){
-  if(!ObjectsOn||shown!=frame)return;
-  if(found!=null&&foundFrame==frame)foreach(var f in found)if(Chosen(f)==null)Select(g,area,f.Box,f.Outline,f.Name,Theme.Muted);
+  if(!ObjectsOn||shown!=frame||ShowingMap)return;
+  if(found!=null&&foundFrame==frame)foreach(var f in found)if(Chosen(f)==null)Corners(g,area,f.Box,f.Outline,f.Name,Theme.Muted);
   foreach(var i in items){
-   if(i.Result==null){if(i.Frame==frame&&i.Box!=null)Select(g,area,i.Box,i.Outline,i.Name,ColorOf(i));continue;}
+   if(hidden.Contains("obj:"+i.Id))continue;
+   if(i.Result==null){if(i.Frame==frame&&i.Box!=null)Corners(g,area,i.Box,i.Outline,i.Name,ColorOf(i));continue;}
    var at=i.Result.Frames[frame];
-   if(at==null||mesh.IsChecked!=true||objects==null)continue;
-   g.PushClip(new RectangleGeometry(area));
-   Mesh.Draw(g,area,objects,i.Result,frame);
-   g.Pop();
+   if(at==null||objects==null)continue;
+   if(mesh.IsChecked==true){
+    g.PushClip(new RectangleGeometry(area));
+    Mesh.Draw(g,area,objects,i.Result,frame,ColorOf(i),selected=="obj:"+i.Id);
+    g.Pop();
+   }
    NameTag(g,area,at.Box,at.Guess?i.Name+" ("+T.Guessed+")":i.Name,ColorOf(i));
   }
  }
- void Select(DrawingContext g,Rect area,double[] box,double[][] outline,string name,Brush color){
+ void Corners(DrawingContext g,Rect area,double[] box,double[][] outline,string name,Brush color){
   var pen=new Pen(color,1.6);
   Mesh.Outline(g,area,outline,pen);
   double x0=area.X+box[0]*area.Width,y0=area.Y+box[1]*area.Height,x1=area.X+box[2]*area.Width,y1=area.Y+box[3]*area.Height,n=Math.Min(16,Math.Min(x1-x0,y1-y0)/3);
@@ -475,82 +496,38 @@ public partial class Studio {
   }
   NameTag(g,area,box,name,color);
  }
+ // Over the middle of the top of the box, and also for an object partly outside the picture, inside it.
  void NameTag(DrawingContext g,Rect area,double[] box,string name,Brush color){
-  var text=new FormattedText(name,T.Culture,FlowDirection.LeftToRight,new Typeface(Theme.Font,FontStyles.Normal,FontWeights.Bold,FontStretches.Normal),11,Theme.OnAccent,null,TextFormattingMode.Display,VisualTreeHelper.GetDpi(this).PixelsPerDip){MaxTextWidth=180,MaxLineCount=1,Trimming=TextTrimming.CharacterEllipsis};
-  // Also an object partly outside the picture keeps its name inside it.
-  double x=Math.Max(area.X,Math.Min(area.Right-text.Width-14,area.X+box[0]*area.Width)),y=Math.Max(area.Y,Math.Min(area.Bottom-text.Height-4,area.Y+box[1]*area.Height-text.Height-10));
-  g.DrawRoundedRectangle(color,null,new Rect(x,y,text.Width+14,text.Height+4),3,3);
-  g.DrawText(text,new Point(x+7,y+2));
- }
- List<Lane> Lanes(){
-  if(state!=State.Result)return null;
-  return items.Where(i=>i.Result!=null).Select(i=>new Lane{Name=i.Name,Color=ColorOf(i),Filled=Array.ConvertAll(i.Result.Frames,f=>f!=null),Guess=Array.ConvertAll(i.Result.Frames,f=>f!=null&&f.Guess)})
-   .Concat(ChosenParts.Select(p=>new Lane{Name=p.Title,Color=BoneColor,Icon=Theme.Person,Filled=Array.ConvertAll(p.Frames,f=>f!=null)})).ToList();
+  if(names.IsChecked!=true)return;
+  var text=new FormattedText(name,T.Culture,FlowDirection.LeftToRight,new Typeface(Theme.Font,FontStyles.Normal,FontWeights.SemiBold,FontStretches.Normal),11,Theme.Dark,null,TextFormattingMode.Display,VisualTreeHelper.GetDpi(this).PixelsPerDip){MaxTextWidth=180,MaxLineCount=1,Trimming=TextTrimming.CharacterEllipsis};
+  double wide=text.Width+12,high=text.Height+2;
+  double x=Math.Max(area.X,Math.Min(area.Right-wide,area.X+(box[0]+box[2])/2*area.Width-wide/2)),y=Math.Max(area.Y,Math.Min(area.Bottom-high,area.Y+box[1]*area.Height-high-12));
+  g.DrawRectangle(color,null,new Rect(x,y,wide,high));
+  g.DrawText(text,new Point(x+6,y+1));
  }
 
- // ---- panel ----
- void DrawObjectSection(){
-  var section=Section(T.Objects);
-  bool free=detector==null&&export==null;
-  if(objectWarning!=null)section.Children.Add(Gap(Theme.Label(objectWarning,12,Theme.Amber),8));
-  foreach(var item in items)section.Children.Add(Gap(Card(item,free),6));
-  var find=Theme.Button(detector!=null?T.CancelSearch:T.FindObjects,null,null,36);
-  find.IsEnabled=export==null;
-  find.Click+=(s,e)=>{if(detector!=null){detector.Kill();objectNote=null;}else{picking=false;screen.Cursor=null;Detect(null);}};
-  section.Children.Add(Gap(find,10));
-  var pick=Theme.Button(picking?T.CancelPick:T.PickObject,null,null,36);pick.IsEnabled=free;
-  pick.Click+=(s,e)=>Pick(!picking);
-  section.Children.Add(Gap(pick,8));
-  var note=detector!=null?T.Searching:objectNote;
-  if(note!=null)section.Children.Add(Gap(Theme.Label(note,12,Theme.Muted),8));
+ // What the panel changes in an object. The name is one step however long the typing takes.
+ void Rename(Item item,string text){
+  var said=text.Trim();
+  if((said.Length>0?said:item.Fallback)==item.Name)return;
+  Begin("name"+item.Id,()=>string.Format(T.StepRename,items.Where(i=>i.Id==item.Id).Select(i=>i.Name).FirstOrDefault()));
+  item.Name=said.Length>0?said:item.Fallback;item.Renamed=true;Changed();
+  if(item.Result!=null)item.Result.Name=item.Name;
  }
- // Chosen objects that still have to be tracked: then this is the main action of the window.
+ void Reshape(Item item,string shape){
+  // Changing the shape does not save by itself. Back to the measured shape, the result is there again.
+  Record(string.Format(T.StepShapeOf,item.Name),()=>{
+   var kept=item.Result??item.Kept;bool tracked=kept!=null||item.Stored;
+   item.Forget(frame);item.Shape=shape;
+   if(kept!=null&&kept.Shape==shape){item.Result=kept;item.Kept=null;item.Reshaped=false;item.Stored=true;}
+   else{item.Kept=kept;item.Reshaped=item.Stored=tracked;}
+  });
+ }
+
+ // Chosen objects that still have to be tracked.
  bool Pending{get{return items.Any(i=>i.Result==null);}}
- Button TrackButton(){
-  var go=Theme.Button(T.TrackObjects,null,null,48,true,false,15);
-  ((TextBlock)((StackPanel)go.Content).Children[0]).TextWrapping=TextWrapping.Wrap;
-  go.IsEnabled=detector==null&&export==null;go.Click+=(s,e)=>TrackObjects();
-  return go;
- }
- // Two lines: name, shape and remove; then what was measured.
- Border Card(Item item,bool free){
-  var content=new StackPanel();
-  var top=new DockPanel{Height=26};
-  var square=new Rectangle{Width=10,Height=10,RadiusX=2,RadiusY=2,Fill=ColorOf(item),Margin=new Thickness(0,0,6,0),VerticalAlignment=VerticalAlignment.Center};
-  DockPanel.SetDock(square,Dock.Left);top.Children.Add(square);
-  var drop=Theme.Button(null,T.RemoveObject+": "+item.Name,Theme.Cross,26);drop.Padding=new Thickness(4,0,4,0);drop.Margin=new Thickness(4,0,0,0);drop.IsEnabled=free;
-  DockPanel.SetDock(drop,Dock.Right);top.Children.Add(drop);
-  drop.Click+=(s,e)=>Remove(item);
-  var shape=Theme.Button(ShapeName(item.Shape)+" ▾",T.ShapeField+": "+ShapeName(item.Shape),null,26,false,false,12);
-  shape.Width=86;((TextBlock)((StackPanel)shape.Content).Children[0]).TextTrimming=TextTrimming.None;shape.Padding=new Thickness(4,0,4,0);shape.Margin=new Thickness(4,0,0,0);shape.IsEnabled=free;DockPanel.SetDock(shape,Dock.Right);top.Children.Add(shape);
-  shape.Click+=(s,e)=>{
-   var menu=new ContextMenu{PlacementTarget=shape,Placement=System.Windows.Controls.Primitives.PlacementMode.Bottom};
-   foreach(var kind in Shapes){var k=kind;Item(menu,ShapeName(k),()=>{
-    if(k==item.Shape)return;
-    item.Forget(frame);item.Shape=k;Go(state);
-   });}
-   menu.IsOpen=true;
-  };
-  var name=new TextBox{Text=item.Name,MaxLength=60,Background=Theme.Back,Foreground=Theme.Text,CaretBrush=Theme.Text,BorderBrush=Theme.Line,Padding=new Thickness(3,0,3,0),VerticalContentAlignment=VerticalAlignment.Center};
-  AutomationProperties.SetName(name,T.ObjectNameField+": "+item.Name);
-  name.TextChanged+=(s,e)=>{
-   var said=name.Text.Trim();
-   item.Name=said.Length>0?said:item.Fallback;item.Renamed=true;
-   if(item.Result!=null)item.Result.Name=item.Name;
-   Refresh(true);
-  };
-  name.LostKeyboardFocus+=(s,e)=>SaveNames();
-  name.KeyDown+=(s,e)=>{if(e.Key==Key.Enter){Keyboard.ClearFocus();SaveNames();e.Handled=true;}};
-  top.Children.Add(name);content.Children.Add(top);
-  var r=item.Result;
-  string about=r==null?(item.Shape=="other"?T.PickShape:T.NotTracked):r.Count==0?T.NotFollowed:string.Format(T.ObjectSummary,r.Count,Length_(objects==null?null:objects.Range),
-   r.Distance=="measured"?T.DistanceMeasured:T.DistanceEstimated,r.Rotation=="full"?(r.Shape=="ball"?T.RotationBall:T.RotationFull):r.Rotation=="axis"?T.RotationAxis:T.RotationNone);
-  var line=Theme.Label(about,11,r!=null&&r.Count==0?Theme.Amber:Theme.Muted);
-  line.TextWrapping=TextWrapping.NoWrap;line.TextTrimming=TextTrimming.CharacterEllipsis;line.ToolTip=about;line.Margin=new Thickness(0,3,0,0);
-  content.Children.Add(line);
-  if(Outside(item))content.Children.Add(Gap(Theme.Label(T.ObjectOutside,11,Theme.Amber),2));
-  return new Border{Background=Theme.Fill,CornerRadius=new CornerRadius(6),Padding=new Thickness(8,5,8,5),Child=content};
- }
+ // Surfaces are kept in the project as they are marked: only without one can they be lost.
+ bool Unsaved{get{return items.Any(i=>i.Result==null&&!i.Stored)||project==null&&surfaces.Count>0;}}
 
  // ---- tracking ----
  // Chosen out of the stretch: it stays in the list, and is not asked for.
@@ -570,13 +547,8 @@ public partial class Studio {
   }).Where(c=>c.Box!=null&&InStretch(c.Frame)).ToList();
   if(wanted.Count==0){objectNote=T.AllOutside;DrawPanel();return;}
   Play(false);picking=false;screen.Cursor=null;SaveNames();
-  string target=Files.Free(videoPath+".mov3d.objetos.json"),part=target+"."+Guid.NewGuid().ToString("N")+".part";
-  if(!Files.Writable(part)){
-   MessageBox.Show(this,T.SaveObjectsElsewhere,T.App);
-   var dialog=new SaveFileDialog{Filter=T.JsonFilter,FileName=Path.GetFileName(videoPath)+".mov3d.objetos.json",OverwritePrompt=false};
-   if(dialog.ShowDialog(this)==true){target=Files.Free(dialog.FileName);part=target+"."+Guid.NewGuid().ToString("N")+".part";}
-   if(!Files.Writable(part)){objectNote=T.SaveCanceled;DrawPanel();return;}
-  }
+  if(!EnsureProject()||Busy)return;
+  string target=project.At(project.Next("objects")),part=target+".part";
   var request=Path.Combine(FrameCache.Folder,"pedido-"+Guid.NewGuid().ToString("N")+".json");
   var camera=track==null?null:track.File;
   Child child;
@@ -589,7 +561,9 @@ public partial class Studio {
   tracker=child;trackPartial=part;
   int ticket=generation;
   asked=wanted.Select(c=>c.Name).ToList();relative=true;
-  trackObject=0;trackSlow=false;trackOf=asked.Count;trackStep="follow";trackFrame=-1;trackTotal=rangeB-rangeA+1;trackSeen.Clear();objectNote=null;saved=exportError=null;
+  trackObject=0;trackSlow=false;trackOf=asked.Count;trackStep="follow";trackFrame=-1;trackTotal=rangeB-rangeA+1;trackSeen.Clear();objectNote=problem=null;saved=exportError=null;trackShare=0;
+  if(ItemAt(selected)==null)selected="obj:"+wanted[0].Id;
+  exportTab=false;viewed=null;
   Go(State.Tracking);
   Task.Run(()=>{
    int code=-1;string error="";
@@ -616,32 +590,27 @@ public partial class Studio {
   ShowTracking();
   SetFrame(Math.Max(0,Math.Min(video.Count-1,At(trackFrame))));
  }
- void DrawTracking(){
-  var top=Section(T.TrackingTitle);
-  var numbers=new DockPanel{Margin=new Thickness(0,10,0,10),Height=44};
-  of=Theme.Label("",13,Theme.Muted);of.VerticalAlignment=VerticalAlignment.Bottom;of.Margin=new Thickness(0,0,0,6);DockPanel.SetDock(of,Dock.Right);numbers.Children.Add(of);
-  big=Theme.Label("",32,null,true);big.VerticalAlignment=VerticalAlignment.Bottom;numbers.Children.Add(big);
-  top.Children.Add(numbers);
-  bar=Theme.Bar();top.Children.Add(bar);
-  followNote=Theme.Label("",13,Theme.Muted);top.Children.Add(Gap(followNote,10));
-  var cancel=Theme.Button(T.CancelObjects,null,null,44,false,false,14);
-  cancel.Click+=(s,e)=>{if(tracker!=null){cancel.IsEnabled=false;((TextBlock)((StackPanel)cancel.Content).Children[0]).Text=T.Canceling;tracker.Kill();}};
-  footer.Children.Add(cancel);
-  ShowTracking();
- }
  // The share of the frames of each step of each object that were really reported.
  void ShowTracking(){
-  if(bar==null||trackOf<1)return;
+  if(bar==null||state!=State.Tracking||trackOf<1)return;
   bool counted=trackFrame>=0&&trackTotal>0;
   bar.IsIndeterminate=!counted;
   int index=Math.Max(0,Math.Min(asked.Count-1,trackObject-1));
   // Object 0: all of them are followed together, before each one gets its shape.
   bool shaping=trackStep=="shape",all=trackObject<1&&asked.Count>1;
-  followNote.Text=(all?string.Format(T.TrackingAll,trackOf):string.Format(T.TrackingNow,asked.Count>0?asked[index]:"",index+1,trackOf))+"\n"+(shaping?T.StepShape:T.StepMove)+(trackSlow?"\n"+T.SlowTracking:"");
-  if(!counted){big.FontSize=22;big.Text=T.Preparing;of.Text="";return;}
-  double done=Math.Min(1.0,(double)trackSeen.Count/trackTotal),part=shaping?.6+.4*(trackObject-1+done)/trackOf:.6*done;
-  bar.Value=Math.Max(bar.Value,Math.Min(100,part*100));big.FontSize=32;big.Text=(int)bar.Value+"%";
-  of.Text=string.Format(T.FrameOf,Math.Max(1,Math.Min(trackTotal,(Ranged?At(trackFrame)-rangeA:trackFrame)+1)),trackTotal);
+  if(counted){
+   double done=Math.Min(1.0,(double)trackSeen.Count/trackTotal),part=shaping?.6+.4*(trackObject-1+done)/trackOf:.6*done;
+   trackShare=Math.Max(trackShare,Math.Min(100,part*100));
+  }
+  bar.Value=trackShare;
+  percent.Text=counted?(int)trackShare+"%":T.Preparing;
+  jobSteps.Children.Clear();
+  int now=counted?Math.Max(1,Math.Min(trackTotal,(Ranged?At(trackFrame)-rangeA:trackFrame)+1)):0;
+  var at=counted?string.Format(T.StepFrame,now,trackTotal):"…";
+  Step_(T.StepMove,shaping?T.StepDone:at,!shaping);
+  Step_(T.StepShape,shaping?at:"",shaping);
+  Say(jobSteps,all?string.Format(T.TrackingAll,trackOf):string.Format(T.TrackingNow,asked.Count>0?asked[index]:"",index+1,trackOf),null,10);
+  if(trackSlow)Say(jobSteps,T.SlowTracking,Theme.Warn);
  }
  void OnTracked(Child child,int code,string error,string part,string target,string camera){
   bool canceled=child.Killed;
@@ -654,25 +623,26 @@ public partial class Studio {
     if(camera!=null)d["track"]=Path.GetFileName(camera);
     File.WriteAllText(part,Json.Write(d),new UTF8Encoding(false));
     ObjectFile.Load(part,video);
-    // Never overwrite: another file may have taken the name meanwhile.
-    for(int i=0;;i++){target=Files.Free(target);try{File.Move(part,target);break;}catch(IOException){if(i>5)throw;}}
+    File.Move(part,target);
     loaded=ObjectFile.Load(target,video);
    }catch(Exception e){message=e.Message;}
   }
   Delete(part);
   if(loaded!=null){
-   objects=loaded;removed.Clear();objectWarning=null;found=null;
+   CommitPending();var before=Snap();
+   objects=loaded;project.Objects=Path.GetFileName(target);project.Removed.Clear();objectWarning=null;found=null;
    foreach(var i in items){
     var r=loaded.Objects.FirstOrDefault(o=>o.Id==i.Id);
     if(r!=null){i.Forget(0);i.Result=r;i.Name=r.Name;i.Shape=r.Shape;}else i.Forget(0);
+    i.Stored=r!=null;i.Reshaped=false;i.Kept=null;
    }
-   bool still=camera==null;
-   if(still)problem=null;
-   Remember(still?"objetos":Status(track),still?null:track.File);
+   Push(T.StepObjects,before);
    // Show the first measured frame.
    var first=Followed.FirstOrDefault();
+   if(first!=null&&(ItemAt(selected)==null||ItemAt(selected).Result==null))selected="obj:"+first.Id;
    Go(State.Result);
    SetFrame(first==null?rangeA:Array.FindIndex(first.Result.Frames,f=>f!=null));
+   Save();
    return;
   }
   objectNote=message;

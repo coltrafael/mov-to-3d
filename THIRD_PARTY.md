@@ -51,6 +51,8 @@ Sources:
 
 Not built into the installer: `depth.onnx`, Video Depth Anything Small (Apache-2.0, Copyright 2025 Bytedance Ltd. and/or its affiliates, https://github.com/DepthAnything/Video-Depth-Anything), 116,528,885 bytes, SHA-256 `eb5926ad36741e911c43cb010cc2f74604aa524744feeaf57979c178ede4bb99`. The app downloads it only when the user asks, from https://huggingface.co/looplj/video-depth-anything-small-onnx at revision `ff810849333df46d37ea18a885fc11689661fe96`, into `%LOCALAPPDATA%\MOV3D`, and checks size and hash. NOTICE of that conversion (Reveric): dynamic spatial ONNX export with unchanged FP32 checkpoint weights; export-only adaptations preserve positional interpolation, replace specialized video reshapes, and express temporal attention with standard MatMul/Softmax operators.
 
+Not built into the installer either: `normal.onnx`, Metric3D v2 ViT-Small (BSD-2-Clause, Copyright (c) 2024, Wei Yin and Mu Hu, https://github.com/YvanYin/Metric3D), in the ONNX conversion of onnx-community (marked CC0-1.0; `onnx/model_fp16.onnx` renamed), 75,778,144 bytes, SHA-256 `4afcc0893dbb3c0c63e270f8bb24bfa63ccf2dc68ab9c0c3601fdae4f0aafd9b`. The app downloads it only when the user asks, from https://huggingface.co/onnx-community/metric3d-vit-small at revision `ee63b95d92d2f629b3e019e88f57eea7c1e97d4b`, into `%LOCALAPPDATA%\MOV3D`, and checks size and hash. It is used together with `depth.onnx`.
+
 Licence texts: `windows/AI-MODELS-LICENSE.txt` and `windows/ONNXRuntime-LICENSE.txt`.
 
 ## Code included in this repository

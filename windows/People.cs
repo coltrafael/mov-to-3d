@@ -7,9 +7,8 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
-using Microsoft.Win32;
 using Path=System.IO.Path;
-// People: what anatomy.cjs writes (hands, faces, bodies) and their part of the window.
+// People: what anatomy.cjs writes (hands, faces, bodies), how they are drawn and tracked.
 
 class Part {
  public int Id;
@@ -64,19 +63,6 @@ class PeopleFile {
   foreach(Dictionary<string,object> a in (object[])d["anchors"])if(((object[])a["frames"]).Length!=video.Count)throw new Exception(T.BadPeople);
   return p;
  }
- // Saved next to a video, newest first.
- public static List<string> Saved(string video){
-  var found=new List<string>();
-  try{
-   string name=Path.GetFileName(video)+".pessoas";
-   foreach(var f in Directory.GetFiles(Path.GetDirectoryName(video),"*.json")){
-    var n=Path.GetFileName(f);
-    if(n.StartsWith(name,StringComparison.OrdinalIgnoreCase)&&System.Text.RegularExpressions.Regex.IsMatch(n.Substring(name.Length),@"^( \(\d+\))?\.json$",System.Text.RegularExpressions.RegexOptions.IgnoreCase))found.Add(f);
-   }
-   found.Sort((a,b)=>System.IO.File.GetLastWriteTimeUtc(b).CompareTo(System.IO.File.GetLastWriteTimeUtc(a)));
-  }catch{}
-  return found;
- }
  // The points of the switched on parts, as objects for the exporters, named "part: point" so they sort together.
  public List<object> Anchors(){
   var list=new List<object>();
@@ -98,68 +84,41 @@ public partial class Studio {
  PeopleFile people;
  readonly CheckBox skeletons=Theme.Check(T.People),face=Theme.Check(T.Face),hands=Theme.Check(T.Hands),bodies=Theme.Check(T.Body);
  string peopleNote,peopleWarning;
- static readonly Brush BoneColor=Theme.Color("#cfc4ff");
  static readonly Pen Bone=BonePen();
- static Pen BonePen(){var p=new Pen(Theme.Color("#b0cfc4ff"),1.2){StartLineCap=PenLineCap.Round,EndLineCap=PenLineCap.Round};p.Freeze();return p;}
+ static Pen BonePen(){var p=new Pen(Theme.BoneLine,1.2){StartLineCap=PenLineCap.Round,EndLineCap=PenLineCap.Round};p.Freeze();return p;}
  List<Part> ChosenParts{get{return people==null?new List<Part>():people.Parts.Where(p=>p.On&&p.Count>0).ToList();}}
 
- // Reads the newest file that fits the camera; one of another camera only gives a warning.
+ // What the project holds; people measured with another camera only give a warning.
  void LoadPeople(){
   people=null;peopleWarning=peopleNote=null;
-  var files=PeopleFile.Saved(videoPath);
-  var recent=Recents.Find(videoPath);
-  if(recent!=null&&recent.people!=null&&File.Exists(recent.people)&&!files.Contains(recent.people,StringComparer.OrdinalIgnoreCase))files.Insert(0,recent.people);
-  bool old=false,damaged=false;
-  foreach(var file in files)try{
-   var p=PeopleFile.Load(file,video);
-   if(p.Fits(track)){people=p;break;}
-   old=true;
-  }catch{damaged=true;}
-  if(damaged)peopleWarning=T.BadPeople;
-  if(people==null&&old&&track!=null)peopleWarning=T.OldPeople;
+  if(project==null||project.People==null)return;
+  try{
+   var p=PeopleFile.Load(project.At(project.People),video);
+   if(p.Fits(track)){
+    people=p;
+    foreach(var part in p.Parts)part.On=!project.PartsOff.Contains(part.Id);
+   }else if(track!=null)peopleWarning=T.OldPeople;
+  }catch{peopleWarning=T.BadPeople;}
  }
-
- // ---- panel ----
- void DrawPeopleSection(){
-  var section=Section(T.People);
-  if(peopleWarning!=null)section.Children.Add(Gap(Theme.Label(peopleWarning,12,Theme.Amber),8));
-  var choice=new WrapPanel{Margin=new Thickness(0,4,0,0)};
-  var go=Theme.Button(T.TrackPeople,null,null,36);
-  Action able=()=>go.IsEnabled=detector==null&&export==null&&(face.IsChecked==true||hands.IsChecked==true||bodies.IsChecked==true);
-  foreach(var c in new[]{face,hands,bodies}){
-   var parent=c.Parent as Panel;if(parent!=null)parent.Children.Remove(c);
-   c.Margin=new Thickness(0,0,16,0);c.Click-=PartsChanged;c.Click+=PartsChanged;choice.Children.Add(c);
-  }
-  able();section.Children.Add(choice);
-  go.Click+=(s,e)=>TrackPeople();section.Children.Add(Gap(go,4));
-  if(peopleNote!=null)section.Children.Add(Gap(Theme.Label(peopleNote,12,Theme.Amber),8));
-  if(people==null)return;
-  foreach(var p in people.Parts){
-   var part=p;
-   var content=new StackPanel();
-   var on=Theme.Check(part.Title);on.IsChecked=part.On;on.MinHeight=26;on.ToolTip=T.PartSwitch;on.IsEnabled=export==null;
-   on.Click+=(s,e)=>{part.On=on.IsChecked==true;saved=exportError=null;DrawPanel();Refresh(true);};
-   content.Children.Add(on);
-   var line=Theme.Label(string.Format(T.PartSummary,part.Count,Length_(people.Range)),11,Theme.Muted);line.Margin=new Thickness(23,0,0,2);content.Children.Add(line);
-   section.Children.Add(Gap(new Border{Background=Theme.Fill,CornerRadius=new CornerRadius(6),Padding=new Thickness(8,3,8,3),Child=content},6));
-  }
- }
- void PartsChanged(object sender,RoutedEventArgs e){DrawPanel();}
 
  // ---- preview ----
  void DrawPeople(DrawingContext g,Rect area){
-  if(!ObjectsOn||shown!=frame||people==null||skeletons.IsChecked!=true)return;
+  if(!ObjectsOn||shown!=frame||people==null||skeletons.IsChecked!=true||ShowingMap)return;
   g.PushClip(new RectangleGeometry(area));
-  foreach(var part in ChosenParts){
+  foreach(var part in ChosenParts.Where(p=>!hidden.Contains("part:"+p.Id))){
    var f=part.Frames[frame];
    if(f==null)continue;
+   // A chosen color paints the skeleton too.
+   bool painted=colors.ContainsKey("people")||colors.ContainsKey("part:"+part.Id);
+   var bone=painted?new Pen(ColorOf(part),1.2){StartLineCap=PenLineCap.Round,EndLineCap=PenLineCap.Round}:Bone;
+   var joint=painted?ColorOf(part):Theme.Bone;
    foreach(var l in part.Links){
     var a=f[l[0]];var b=f[l[1]];
     if(a[2]!=1||b[2]!=1)continue;
-    g.DrawLine(Bone,new Point(area.X+a[0]*area.Width,area.Y+a[1]*area.Height),new Point(area.X+b[0]*area.Width,area.Y+b[1]*area.Height));
+    g.DrawLine(bone,new Point(area.X+a[0]*area.Width,area.Y+a[1]*area.Height),new Point(area.X+b[0]*area.Width,area.Y+b[1]*area.Height));
    }
    // Joints of hands and bodies; a face has too many points for that.
-   if(part.Kind!="face")foreach(var q in f)if(q[2]==1)g.DrawEllipse(BoneColor,null,new Point(area.X+q[0]*area.Width,area.Y+q[1]*area.Height),1.7,1.7);
+   if(part.Kind!="face")foreach(var q in f)if(q[2]==1)g.DrawEllipse(joint,null,new Point(area.X+q[0]*area.Width,area.Y+q[1]*area.Height),1.7,1.7);
   }
   g.Pop();
  }
@@ -171,13 +130,8 @@ public partial class Studio {
   if(hands.IsChecked==true)parts.Add("hands");if(face.IsChecked==true)parts.Add("face");if(bodies.IsChecked==true)parts.Add("body");
   if(parts.Count==0)return;
   Play(false);picking=false;screen.Cursor=null;SaveNames();
-  string target=Files.Free(videoPath+".pessoas.json"),part=target+"."+Guid.NewGuid().ToString("N")+".part";
-  if(!Files.Writable(part)){
-   MessageBox.Show(this,T.SavePeopleElsewhere,T.App);
-   var dialog=new SaveFileDialog{Filter=T.JsonFilter,FileName=Path.GetFileName(videoPath)+".pessoas.json",OverwritePrompt=false};
-   if(dialog.ShowDialog(this)==true){target=Files.Free(dialog.FileName);part=target+"."+Guid.NewGuid().ToString("N")+".part";}
-   if(!Files.Writable(part)){peopleNote=T.SaveCanceled;DrawPanel();return;}
-  }
+  if(!EnsureProject()||Busy)return;
+  string target=project.At(project.Next("people")),part=target+".part";
   var request=Path.Combine(FrameCache.Folder,"pessoas-"+Guid.NewGuid().ToString("N")+".json");
   var camera=track==null?null:track.File;
   Child child;
@@ -187,8 +141,8 @@ public partial class Studio {
    child=Child.Start("node.exe","anatomy.cjs "+Child.Quote(videoPath)+" "+(camera==null?"-":Child.Quote(camera))+" "+Child.Quote(request)+" "+Child.Quote(part),RangeEnv());
   }catch(Exception e){Delete(request);peopleNote=e.Message;DrawPanel();return;}
   int ticket=generation;
-  peopleNote=null;saved=exportError=null;relative=true;
-  StartJob(T.PeopleTitle,T.PeopleLoading,T.FollowingObjects,T.CancelObjects,T.ConfirmClosePeople,child.Kill,()=>{
+  peopleNote=problem=null;saved=exportError=null;relative=true;
+  StartJob("people",T.PeopleTitle,T.PeopleLoading,T.CancelObjects,T.ConfirmClosePeople,child.Kill,()=>{
    try{child.Process.WaitForExit(5000);}catch{}
    Delete(part);Delete(request);
   });
@@ -227,21 +181,20 @@ public partial class Studio {
     if(camera!=null)d["track"]=Path.GetFileName(camera);
     File.WriteAllText(part,Json.Write(d),new UTF8Encoding(false));
     PeopleFile.Load(part,video);
-    // Never overwrite: another file may have taken the name meanwhile.
-    for(int i=0;;i++){target=Files.Free(target);try{File.Move(part,target);break;}catch(IOException){if(i>5)throw;}}
+    File.Move(part,target);
     loaded=PeopleFile.Load(target,video);
    }catch(Exception e){message=e.Message;}
   }
   Delete(part);
   if(loaded!=null){
-   people=loaded;peopleWarning=null;found=null;skeletons.IsChecked=true;
-   bool still=camera==null;
-   if(still)problem=null;
-   Remember(still?(objects==null?"pessoas":"objetos"):Status(track),still?null:track.File);
+   CommitPending();var before=Snap();
+   people=loaded;project.People=Path.GetFileName(target);project.PartsOff.Clear();peopleWarning=null;found=null;skeletons.IsChecked=true;
+   Push(T.StepPeople,before);
    Go(State.Result);
    // Show the first frame where somebody was seen.
    int first=Enumerable.Range(0,video.Count).FirstOrDefault(i=>loaded.Parts.Any(p=>p.Frames[i]!=null));
    SetFrame(first);
+   Save();
    return;
   }
   peopleNote=message;

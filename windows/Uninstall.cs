@@ -9,12 +9,13 @@ using System.Security.Principal;
 using System.Text.RegularExpressions;
 using System.Windows.Forms;
 using Microsoft.Win32;
-[assembly: AssemblyVersion("0.5.0.6")]
+[assembly: AssemblyVersion("0.5.0.7")]
 // MOV3D-Uninstall.exe [/quiet], run from inside the installed folder. /admin <folder> is the elevated copy of itself.
 static class Uninstall {
  const string Key=@"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\MOV3D";
  static string self,dest,root;
  [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+ [DllImport("shell32.dll")] static extern void SHChangeNotify(int change,uint flags,IntPtr a,IntPtr b);
  static string L(string pt,string en){return CultureInfo.CurrentUICulture.TwoLetterISOLanguageName=="pt"?pt:en;}
 
  [STAThread] static int Main(string[] args){
@@ -35,7 +36,7 @@ static class Uninstall {
    string keep=child?args[at+1]:Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"MOV3D");
    if(!child){
     Idle();
-    if(!quiet&&MessageBox.Show(L("Remover o MOV.3D deste computador? As suas preferências e a IA de profundidade baixada ficam em %LOCALAPPDATA%\\MOV3D.","Remove MOV.3D from this computer? Your preferences and the downloaded depth AI stay in %LOCALAPPDATA%\\MOV3D."),"MOV.3D",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return 1;
+    if(!quiet&&MessageBox.Show(L("Remover o MOV.3D deste computador? As suas preferências e as IAs baixadas (profundidade e normais) ficam em %LOCALAPPDATA%\\MOV3D.","Remove MOV.3D from this computer? Your preferences and the downloaded AIs (depth and normals) stay in %LOCALAPPDATA%\\MOV3D."),"MOV.3D",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return 1;
    }
    Idle();
    if(!child&&!Admin()&&(Same(Registered(RegistryHive.LocalMachine),root)||!Writable(dest)||!Writable(root))){
@@ -71,11 +72,13 @@ static class Uninstall {
  }
  // A depth AI copied into the program folder is never lost. A copy takes the permissions of its new place.
  static void Keep(string folder){
-  string model=Path.Combine(dest,"depth.onnx"),kept=Path.Combine(folder,"depth.onnx");
-  if(!File.Exists(model)||File.Exists(kept))return;
-  Directory.CreateDirectory(folder);
-  string part=kept+"."+Guid.NewGuid().ToString("N")+".part";
-  try{File.Copy(model,part);File.Move(part,kept);}finally{if(File.Exists(part))File.Delete(part);}
+  foreach(var name in new[]{"depth.onnx","normal.onnx"}){
+   string model=Path.Combine(dest,name),kept=Path.Combine(folder,name);
+   if(!File.Exists(model)||File.Exists(kept))continue;
+   Directory.CreateDirectory(folder);
+   string part=kept+"."+Guid.NewGuid().ToString("N")+".part";
+   try{File.Copy(model,part);File.Move(part,kept);}finally{if(File.Exists(part))File.Delete(part);}
+  }
  }
  static void Delete(string file){
   if(!File.Exists(file))return;
@@ -104,6 +107,29 @@ static class Uninstall {
    try{
     if(Same(Registered(hive),root))using(var b=RegistryKey.OpenBaseKey(hive,RegistryView.Registry64))b.DeleteSubKeyTree(Key,false);
    }catch{}
+  foreach(var hive in new[]{RegistryHive.CurrentUser,RegistryHive.LocalMachine})
+   try{
+    using(var b=RegistryKey.OpenBaseKey(hive,RegistryView.Registry64))using(var classes=b.OpenSubKey(@"SOFTWARE\Classes",true))Dissociate(classes,dest);
+   }catch{}
+  SHChangeNotify(0x08000000,0,IntPtr.Zero,IntPtr.Zero);
+ }
+ // The project type, when it opens with the program of that folder. What belongs to others stays.
+ static void Dissociate(RegistryKey classes,string folder){
+  if(classes==null)return;
+  using(var command=classes.OpenSubKey(@"MOV3D.Project\shell\open\command")){
+   var line=command==null?null:command.GetValue("") as string;
+   if(line==null||!line.StartsWith("\""+folder.TrimEnd('\\')+"\\",StringComparison.OrdinalIgnoreCase))return;
+  }
+  classes.DeleteSubKeyTree("MOV3D.Project",false);
+  bool empty=false;
+  using(var ext=classes.OpenSubKey(".mov3d",true))if(ext!=null){
+   if(ext.GetValue("") as string=="MOV3D.Project")ext.DeleteValue("",false);
+   bool bare=false;
+   using(var with=ext.OpenSubKey("OpenWithProgids",true))if(with!=null){with.DeleteValue("MOV3D.Project",false);bare=with.ValueCount==0&&with.SubKeyCount==0;}
+   if(bare)ext.DeleteSubKey("OpenWithProgids",false);
+   empty=ext.ValueCount==0&&ext.SubKeyCount==0;
+  }
+  if(empty)classes.DeleteSubKey(".mov3d",false);
  }
  // A running program cannot delete itself: cmd waits for this one to end. rmdir without /s only takes empty folders.
  static void Last(){

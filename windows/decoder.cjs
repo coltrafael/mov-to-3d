@@ -4,7 +4,10 @@ const bin=process.platform==='win32'?require('node:path').join(__dirname,'ffmpeg
 module.exports=async function* decode(input,format,[W,H]=[480,270],range){
  const [a,b]=range||[0,Infinity]
  const size=W*H*(format==='gray'?1:3)
- const child=spawn(bin,['-v','error','-nostdin','-protocol_whitelist','file','-i',input,'-vf',`scale=${W}:${H}`,'-fps_mode','passthrough','-pix_fmt',format,'-f','rawvideo','pipe:1'],{windowsHide:true,stdio:['ignore','pipe','inherit']})
+ const child=spawn(bin,['-v','error','-nostdin','-protocol_whitelist','file','-i',input,'-vf',`scale=${W}:${H}`,'-fps_mode','passthrough','-pix_fmt',format,'-f','rawvideo','pipe:1'],{windowsHide:true,stdio:['ignore','pipe','pipe']})
+ // Said only when the read fails: a reader that stops early makes FFmpeg complain about its broken pipe.
+ let said='',stopped=false
+ child.stderr?.on('data',d=>{said=(said+d).slice(-4000)})
  let failure
  child.on('error',err=>{failure=err})
  const closed=new Promise(resolve=>child.once('close',resolve))
@@ -19,10 +22,10 @@ module.exports=async function* decode(input,format,[W,H]=[480,270],range){
      const at=count++
      if(at<a)continue
      yield frame;frame=Buffer.allocUnsafe(size)
-     if(at>=b){if(child.pid)child.kill();return}
+     if(at>=b){stopped=true;if(child.pid)child.kill();return}
    }
   }
-  if(await closed!==0||failure||used||!count)throw failure||Error('Video read failed')
+  if(await closed!==0||failure||used||!count){process.stderr.write(said);throw failure||Error('Video read failed')}
  }finally{
   if(child.exitCode===null && child.pid)child.kill()
   await closed
@@ -66,6 +69,15 @@ module.exports.once=(size,first=0)=>{
    const end=k=>k+1<real.length?real[k+1]-1:first+of.length-1
    for(const key of ['frames','observed','raw','object'])if(d[key])d[key]=frames(d[key])
    if(d.seen)d.seen=d.seen.map(([s,e])=>[real[s],end(e)])
+   // The followed positions of each cloud point, for the preview alone: [first frame, x,y, x,y, ...].
+   if(d.paths){
+    d.trails=d.paths.map(({s,p})=>{
+     const from=real[s],row=[from]
+     for(let i=from-first,last=end(s+p.length-1)-first;i<=last;i++)for(const v of p[of[i]-s])row.push(Math.round(v*10)/10)
+     return row
+    })
+    delete d.paths
+   }
    return d
   }
  }

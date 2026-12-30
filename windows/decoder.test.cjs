@@ -54,7 +54,10 @@ test('a repeated picture is taken once and gets the very result of the one it re
  const picture=k=>Buffer.alloc(32*32,k*40),once=decode.once([32,32],2)
  assert.deepEqual([1,2,2,3,3,3,4].map(k=>once.take(picture(k))),[true,true,false,true,false,false,true])
  assert.deepEqual(once.real,[2,3,5,8])
- const d=once.back({frames:['a','b',null,'d'],object:['e','f','g','h'],seen:[[0,1],[2,3]]},11)
+ const d=once.back({frames:['a','b',null,'d'],object:['e','f','g','h'],seen:[[0,1],[2,3]],paths:[{s:0,p:[[1,1],[2,2]]},{s:2,p:[[3,3.04],[4,4]]}]},11)
+ // Trails follow the real frames: a repeated picture stays where it was.
+ assert.deepEqual(d.trails,[[2,1,1,2,2,2,2],[5,3,3,3,3,3,3,4,4]])
+ assert.equal(d.paths,undefined)
  assert.deepEqual(d.frames,[null,null,'a','b','b',null,null,null,'d',null,null])
  assert.deepEqual(d.object.slice(2,5),['e','f','f'])
  assert.deepEqual(d.seen,[[2,4],[5,8]])

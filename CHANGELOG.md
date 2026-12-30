@@ -2,6 +2,18 @@
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 0.5.0 Build 7
+
+Windows:
+
+- New look: menus, tools on the left, layers on the timeline, properties and export tabs, home screen, new logo and icons.
+- Projects in one .mov3d file, with recent projects, undo and redo. Opening the app again brings its window to the front.
+- Surface tracking: mark the four corners of a screen or sign. After Effects gets a pinned precomposition to replace and a null.
+- Normal maps for relighting (optional model download). They can still flicker in some videos.
+- Depth maps and normal maps are saved as one ProRes 4444 video.
+- 3D scene tab, point trails, camera graph, zoom, loop, and a color for each layer.
+- Brand files in windows/brand.
+
 ## 0.5.0 Build 6
 
 Windows:

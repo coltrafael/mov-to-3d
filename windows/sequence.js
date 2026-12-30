@@ -182,7 +182,7 @@ async function sequence(cv,solve,N,read,obs,[W,H]=[480,270],f,report=()=>{},mask
    if(measured(more)>measured(found))found=more
   }
  }finally{spare?.stop()}
- const steps=found&&{f:found.f,frames:found.frames,cloud:found.cloud,seen:found.seen,error:found.error}
+ const steps=found&&{f:found.f,frames:found.frames,cloud:found.cloud,seen:found.seen,paths:found.paths,error:found.error}
  f??=found?.f??.9*Math.max(W,H)
  const tag={focal:found?.measured?'medida':'presumida'}
  // Points visible in the whole shot give a direct solution. It carries the object, and is the fallback.
@@ -230,7 +230,7 @@ async function sequence(cv,solve,N,read,obs,[W,H]=[480,270],f,report=()=>{},mask
   if(!(d.cover>=.9&&d.fixed>=.7&&d.cloud.length>=12))return null
   const angle=Math.max(...d.frames.map(p=>p?Math.acos(Math.max(-1,Math.min(1,(p.R[0]+p.R[4]+p.R[8]-1)/2))):0))
   if(angle*lens.f<Math.max(W,H)/80)return null
-  return {observed:obs,raw:obs.map(()=>null),object:obs.map(()=>null),f:lens.f,width:W,height:H,scale:'relative',persistent:0,motion:'rotation',focal:lens.measured?'medida':'presumida',cloud:d.cloud,seen:d.seen,error:d.error,frames:d.frames}
+  return {observed:obs,raw:obs.map(()=>null),object:obs.map(()=>null),f:lens.f,width:W,height:H,scale:'relative',persistent:0,motion:'rotation',focal:lens.measured?'medida':'presumida',cloud:d.cloud,seen:d.seen,paths:d.paths,error:d.error,frames:d.frames}
  }
  // The object is measured again with the refined cameras. Its limits expect the scale of the direct
  // solution, so the refined scene takes that scale: same median depth seen from the first camera.
@@ -288,7 +288,7 @@ async function sequence(cv,solve,N,read,obs,[W,H]=[480,270],f,report=()=>{},mask
   drop(xy)
  }
  const {raw,object:body}=object(tracks,cloud,frames,f)
- return {observed:obs,raw,object:body,f,width:W,height:H,scale:'relative',persistent:pairs.length,error:agree?sum/agree:undefined,cloud,frames}
+ return {observed:obs,raw,object:body,f,width:W,height:H,scale:'relative',persistent:pairs.length,error:agree?sum/agree:undefined,cloud,frames,paths:ids.map(j=>({s:0,p:tracks[j]}))}
  }
 }
 if(typeof module!=='undefined')module.exports=sequence

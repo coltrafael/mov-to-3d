@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Web.Script.Serialization;
@@ -106,7 +107,7 @@ class Video {
  }
 }
 
-class Pose {public double[] C,R;}
+class Pose {public double[] C,R;public int Inliers;}
 
 // The camera mode JSON written by video.cjs.
 class Track {
@@ -116,6 +117,9 @@ class Track {
  public bool Rotation,Measured,Crowded;
  public Pose[] Frames;
  public double[][] Cloud,Seen;
+ // Followed positions of each point, [first frame, x,y, ...]; null in results from before they were kept.
+ public double[][] Trails;
+ public const int Recent=12;
  public int[] Range;
  int[] order;
  public int Count{get{int n=0;foreach(var p in Frames)if(p!=null)n++;return n;}}
@@ -133,9 +137,15 @@ class Track {
    if(p==null)continue;
    t.Frames[i]=new Pose{C=Json.Numbers(p["C"]),R=Json.Numbers(p["R"])};
    if(t.Frames[i].C.Length!=3||t.Frames[i].R.Length!=9)throw new Exception(T.BadTrack);
+   var n=Json.Get(p,"inliers");if(n!=null)t.Frames[i].Inliers=(int)Json.Number(n);
   }
   t.Cloud=Array.ConvertAll((object[])d["cloud"],Json.Numbers);
   if(d.ContainsKey("seen"))t.Seen=Array.ConvertAll((object[])d["seen"],Json.Numbers);
+  // Only for the preview: a list that does not fit is left out.
+  if(d.ContainsKey("trails"))try{
+   var trails=Array.ConvertAll((object[])d["trails"],Json.Numbers);
+   if(trails.Length==t.Cloud.Length&&trails.All(r=>r.Length%2==1))t.Trails=trails;
+  }catch(InvalidCastException){}
   t.Rotation=Json.Get(d,"motion") as string=="rotation";
   // Measured on a synthetic shot: with a walking camera and a large person the position was off by 20%.
   t.Crowded=!t.Rotation&&Json.Get(d,"people")!=null&&Json.Number(d["people"])>=.15;
@@ -148,8 +158,21 @@ class Track {
   Array.Sort(key,t.order);
   return t;
  }
+ // The followed path of point j up to frame i, as x,y pairs. It stops where the point was not seen.
+ public double[] Trail(int j,int i){
+  if(Trails==null)return null;
+  var row=Trails[j];
+  int first=(int)row[0],at=i-first,from=Math.Max(0,at-Recent);
+  if(at<1||at>=(row.Length-1)/2)return null;
+  var r=new double[2*(at-from+1)];
+  Array.Copy(row,1+2*from,r,0,r.Length);
+  return r;
+ }
+ // Points the camera of frame i rests on; the ones drawn, when the result does not say.
+ public int PointsAt(int i){return Frames[i]!=null&&Frames[i].Inliers>0?Frames[i].Inliers:Project(i).Count/2;}
  // Where the cloud falls in frame i, as x,y pairs in analysis pixels. Unmeasured frames have nothing.
- public List<double> Project(int i){
+ // ids, when given, gets the point of each pair.
+ public List<double> Project(int i,List<int> ids=null){
   var r=new List<double>();
   var pose=Frames[i];
   if(pose==null)return r;
@@ -161,6 +184,7 @@ class Track {
    double u=F*(R[0]*x+R[1]*y+R[2]*z)/depth+Width/2.0,v=F*(R[3]*x+R[4]*y+R[5]*z)/depth+Height/2.0;
    if(u<0||v<0||u>Width||v>Height)continue;
    r.Add(u);r.Add(v);
+   if(ids!=null)ids.Add(j);
    if(r.Count==600)break;
   }
   return r;
@@ -174,35 +198,27 @@ static class Files {
   string folder=Path.GetDirectoryName(path),name=Path.GetFileNameWithoutExtension(path),ext=Path.GetExtension(path);
   for(int i=2;;i++){var p=Path.Combine(folder,name+" ("+i+")"+ext);if(!File.Exists(p)&&!Directory.Exists(p))return p;}
  }
- // Tracks saved next to a video, newest first.
- public static List<string> Tracks(string video){
-  var found=new List<string>();
-  try{
-   string name=Path.GetFileName(video)+".mov3d";
-   foreach(var f in Directory.GetFiles(Path.GetDirectoryName(video),"*.json")){
-    var n=Path.GetFileName(f);
-    if(!n.StartsWith(name,StringComparison.OrdinalIgnoreCase))continue;
-    var rest=n.Substring(name.Length,n.Length-name.Length-5);
-    if(System.Text.RegularExpressions.Regex.IsMatch(rest,@"^( \(\d+\))?$"))found.Add(f);
-   }
-   found.Sort((a,b)=>File.GetLastWriteTimeUtc(b).CompareTo(File.GetLastWriteTimeUtc(a)));
-  }catch{}
-  return found;
- }
  public static bool Writable(string path){
   try{using(new FileStream(path,FileMode.CreateNew)){}File.Delete(path);return true;}catch{return false;}
  }
 }
 
-class Recent {public string path,state,json,objects,people,depth;public int width,height;public double duration;}
+// A project in the start screen: its file, the video it is about and how far it went.
+class Recent {public string project,video,state;public int width,height;public double duration,fps;}
 static class Recents {
+#if TEST
+ // Test builds never touch the data of the user.
+ public static readonly string Folder=Environment.GetEnvironmentVariable("MOV3D_TEST_DATA")??Path.Combine(Path.GetTempPath(),"MOV3D-test","MOV3D");
+#else
  public static readonly string Folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"MOV3D");
- static readonly string file=Path.Combine(Folder,"recentes.json");
+#endif
+ // recentes.json of earlier versions listed videos: it stays where it is, unread.
+ static readonly string file=Path.Combine(Folder,"projetos.json");
  public static List<Recent> Load(){
   var list=new List<Recent>();
   try{
    foreach(Dictionary<string,object> d in (object[])Json.Read(File.ReadAllText(file,Encoding.UTF8)))
-    if(list.Count<8)list.Add(new Recent{path=(string)d["path"],state=(string)d["state"],json=Json.Get(d,"json") as string,objects=Json.Get(d,"objects") as string,people=Json.Get(d,"people") as string,depth=Json.Get(d,"depth") as string,width=(int)Json.Number(d["width"]),height=(int)Json.Number(d["height"]),duration=Json.Number(d["duration"])});
+    if(list.Count<8)list.Add(new Recent{project=(string)d["project"],video=(string)d["video"],state=(string)d["state"],width=(int)Json.Number(d["width"]),height=(int)Json.Number(d["height"]),duration=Json.Number(d["duration"]),fps=Json.Get(d,"fps")==null?0:Json.Number(d["fps"])});
   }catch{}
   return list;
  }
@@ -213,13 +229,18 @@ static class Recents {
    if(File.Exists(file))File.Replace(tmp,file,null);else File.Move(tmp,file);
   }catch{}
  }
- public static Recent Find(string path){return Load().Find(r=>string.Equals(r.path,path,StringComparison.OrdinalIgnoreCase));}
- public static void Remove(string path){var list=Load();list.RemoveAll(r=>string.Equals(r.path,path,StringComparison.OrdinalIgnoreCase));Save(list);}
- public static void Clear(){Save(new List<Recent>());}
+ static bool Same(Recent r,string project){return string.Equals(r.project,project,StringComparison.OrdinalIgnoreCase);}
+ // The thumbnail of a project lives in the cache, named after its path, and goes when the project leaves the list.
+ public static string Thumb(string project){
+  using(var md5=System.Security.Cryptography.MD5.Create())return Path.Combine(Folder,"cache","thumb-"+BitConverter.ToString(md5.ComputeHash(Encoding.UTF8.GetBytes(project.ToLowerInvariant()))).Replace("-","").ToLowerInvariant()+".jpg");
+ }
+ static void Drop(IEnumerable<Recent> list){foreach(var r in list)try{File.Delete(Thumb(r.project));}catch{}}
+ public static void Remove(string project){var list=Load();Drop(list.Where(r=>Same(r,project)));list.RemoveAll(r=>Same(r,project));Save(list);}
+ public static void Clear(){Drop(Load());Save(new List<Recent>());}
  public static void Put(Recent item){
-  var list=Load();list.RemoveAll(r=>string.Equals(r.path,item.path,StringComparison.OrdinalIgnoreCase));
+  var list=Load();list.RemoveAll(r=>Same(r,item.project));
   list.Insert(0,item);
-  if(list.Count>8)list.RemoveRange(8,list.Count-8);
+  if(list.Count>8){Drop(list.Skip(8));list.RemoveRange(8,list.Count-8);}
   Save(list);
  }
 }

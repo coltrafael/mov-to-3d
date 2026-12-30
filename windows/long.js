@@ -237,7 +237,7 @@ function extend(tracks,first,second){
  if(!added||frames.some((p,i)=>i&&!first.frames[i]!==!first.frames[i-1]&&jump(tracks,first.f,frames,i)))return null
  // Scene points that only the added frames see come along.
  const fresh=second.seen.flatMap(([s,e],j)=>first.frames.slice(s,e+1).some(Boolean)?[]:[j])
- return {...first,frames,cloud:[...first.cloud,...fresh.map(j=>move(second.cloud[j]))],seen:[...first.seen,...fresh.map(j=>second.seen[j])],added}
+ return {...first,frames,cloud:[...first.cloud,...fresh.map(j=>move(second.cloud[j]))],seen:[...first.seen,...fresh.map(j=>second.seen[j])],paths:first.paths&&second.paths?[...first.paths,...fresh.map(j=>second.paths[j])]:undefined,added}
 }
 // A shot measured in all but this share of its frames is complete: nothing more is tried.
 const WHOLE=.98
@@ -529,7 +529,7 @@ function long(cv,solve,N,tracks,f,cx,cy,fit,perKey=PER_KEY,joining){
   const C=center(p).map((v,k)=>v-O[k])
   return {C:[0,1,2].map(k=>scale*(B.R[3*k]*C[0]+B.R[3*k+1]*C[1]+B.R[3*k+2]*C[2])),R:mul(p.R,Bt),inliers:p.inliers}
  })
- return {f:best.f,measured:best.measured,score:best.score,error:best.error,frames,cloud:local.map(({X})=>X.map(v=>v*scale)),seen:local.map(({t})=>[t.s,t.s+t.p.length-1])}
+ return {f:best.f,measured:best.measured,score:best.score,error:best.error,frames,cloud:local.map(({X})=>X.map(v=>v*scale)),seen:local.map(({t})=>[t.s,t.s+t.p.length-1]),paths:local.map(({t})=>({s:t.s,p:t.p}))}
 }
 // Focal length in pixels that best explains the shot, searched between 0.45 and 2.2 times the longer side.
 // measured is false when clearly different focal lengths explain it about equally well: then 0.9 is assumed.

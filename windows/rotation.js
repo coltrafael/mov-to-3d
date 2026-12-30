@@ -67,6 +67,6 @@ function rotation(N,tracks,f,cx,cy){
   if(m>=12){long++;if(s/m<1){still++;solid.push(j)}}
  })
  const measured=frames.filter(Boolean).length
- return {frames,error:agree?apartness/agree:undefined,cost:n?sum/n:4,cover:measured/N,fixed:long?still/long:0,cloud:solid.map(j=>dirs[j].map(v=>3*v)),seen:solid.map(j=>[tracks[j].s,tracks[j].s+tracks[j].p.length-1])}
+ return {frames,error:agree?apartness/agree:undefined,cost:n?sum/n:4,cover:measured/N,fixed:long?still/long:0,cloud:solid.map(j=>dirs[j].map(v=>3*v)),seen:solid.map(j=>[tracks[j].s,tracks[j].s+tracks[j].p.length-1]),paths:solid.map(j=>({s:tracks[j].s,p:tracks[j].p}))}
 }
 if(typeof module!=='undefined')module.exports=rotation

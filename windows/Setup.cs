@@ -16,7 +16,7 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
-[assembly: AssemblyVersion("0.5.0.6")]
+[assembly: AssemblyVersion("0.5.0.7")]
 // MOV3D-Setup.exe [/quiet] [/dir <folder>]. With /dir nothing outside that folder is touched.
 // /to <folder> [/start] [/desktop] [/at x,y] installs straight away: what the elevated copy of this program receives.
 static class Setup {
@@ -34,6 +34,7 @@ static class Setup {
  public static volatile string Status;
  public static long Done,Total;
  [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+ [DllImport("shell32.dll")] static extern void SHChangeNotify(int change,uint flags,IntPtr a,IntPtr b);
  [DllImport("kernel32.dll",CharSet=CharSet.Unicode)] static extern bool GetDiskFreeSpaceEx(string folder,out ulong free,out ulong total,out ulong all);
  // In the language of Windows.
  public static string L(string pt,string en){return CultureInfo.CurrentUICulture.TwoLetterISOLanguageName=="pt"?pt:en;}
@@ -146,13 +147,52 @@ static class Setup {
   using(var b=RegistryKey.OpenBaseKey(all?RegistryHive.LocalMachine:RegistryHive.CurrentUser,RegistryView.Registry64))
   using(var k=b.CreateSubKey(Key)){
    string remove=Quote(Path.Combine(dest,"MOV3D-Uninstall.exe"));
-   k.SetValue("DisplayName","MOV.3D");k.SetValue("DisplayVersion","0.5.0 Build 6");k.SetValue("Publisher","MOV.3D");
+   k.SetValue("DisplayName","MOV.3D");k.SetValue("DisplayVersion","0.5.0 Build 7");k.SetValue("Publisher","MOV.3D");
    k.SetValue("DisplayIcon",Path.Combine(dest,"MOV3D.exe"));k.SetValue("InstallLocation",root);
    k.SetValue("UninstallString",remove);k.SetValue("QuietUninstallString",remove+" /quiet");
    k.SetValue("EstimatedSize",(int)(Bytes()/1024),RegistryValueKind.DWord);
    k.SetValue("NoModify",1,RegistryValueKind.DWord);k.SetValue("NoRepair",1,RegistryValueKind.DWord);
    k.SetValue("URLInfoAbout","https://github.com/davisoare55/mov-to-3d");
    k.SetValue("InstallDate",DateTime.Now.ToString("yyyyMMdd",CultureInfo.InvariantCulture));
+  }
+  if(all)using(var b=RegistryKey.OpenBaseKey(RegistryHive.CurrentUser,RegistryView.Registry64))using(var mine=b.OpenSubKey(@"SOFTWARE\Classes",true))Dissociate(mine,dest);
+  using(var b=RegistryKey.OpenBaseKey(all?RegistryHive.LocalMachine:RegistryHive.CurrentUser,RegistryView.Registry64))
+  using(var classes=b.CreateSubKey(@"SOFTWARE\Classes"))Associate(classes,Path.Combine(dest,"MOV3D.exe"),Owner());
+  SHChangeNotify(0x08000000,0,IntPtr.Zero,IntPtr.Zero);
+ }
+ // The project type, when it opens with the program of that folder. What belongs to others stays.
+ static void Dissociate(RegistryKey classes,string folder){
+  if(classes==null)return;
+  using(var command=classes.OpenSubKey(@"MOV3D.Project\shell\open\command")){
+   var line=command==null?null:command.GetValue("") as string;
+   if(line==null||!line.StartsWith("\""+folder.TrimEnd('\\')+"\\",StringComparison.OrdinalIgnoreCase))return;
+  }
+  classes.DeleteSubKeyTree("MOV3D.Project",false);
+  bool empty=false;
+  using(var ext=classes.OpenSubKey(".mov3d",true))if(ext!=null){
+   if(ext.GetValue("") as string=="MOV3D.Project")ext.DeleteValue("",false);
+   bool bare=false;
+   using(var with=ext.OpenSubKey("OpenWithProgids",true))if(with!=null){with.DeleteValue("MOV3D.Project",false);bare=with.ValueCount==0&&with.SubKeyCount==0;}
+   if(bare)ext.DeleteSubKey("OpenWithProgids",false);
+   empty=ext.ValueCount==0&&ext.SubKeyCount==0;
+  }
+  if(empty)classes.DeleteSubKey(".mov3d",false);
+ }
+ // What opens .mov3d now, for this user or for everybody.
+ static string Owner(){
+  using(var k=Registry.ClassesRoot.OpenSubKey(".mov3d"))return k==null?null:k.GetValue("") as string;
+ }
+ // The project type of MOV.3D. .mov3d is only taken when no other program has it; owner: who has it now.
+ static void Associate(RegistryKey classes,string app,string owner){
+  using(var type=classes.CreateSubKey("MOV3D.Project")){
+   type.SetValue("",L("Projeto do MOV.3D","MOV.3D project"));
+   using(var icon=type.CreateSubKey("DefaultIcon"))icon.SetValue("",Path.Combine(Path.GetDirectoryName(app),"Project.ico"));
+   using(var open=type.CreateSubKey(@"shell\open\command"))open.SetValue("",Quote(app)+" \"%1\"");
+  }
+  using(var ext=classes.CreateSubKey(".mov3d")){
+   var here=ext.GetValue("") as string;
+   if((string.IsNullOrEmpty(here)||here=="MOV3D.Project")&&(string.IsNullOrEmpty(owner)||owner=="MOV3D.Project"))ext.SetValue("","MOV3D.Project");
+   using(var with=ext.CreateSubKey("OpenWithProgids"))with.SetValue("MOV3D.Project",new byte[0],RegistryValueKind.None);
   }
  }
  public static long Need(){return Bytes()+Spare;}
@@ -262,13 +302,17 @@ static class Setup {
   }catch{if(old!=null)Directory.Move(old,dest);throw;}
   if(old!=null)Retire(old);
  }
+ // AIs the app downloads, or finds copied into its folder.
+ static readonly string[] Models={"depth.onnx","normal.onnx"};
  // Removes a folder of this build. A depth AI copied into it moves to where the app also looks:
  // beside it in the folder of the user, otherwise into the new installation. The only copy is never deleted.
  static void Retire(string folder){
   try{
    bool beside=portable||Same(root,UserFolder());
-   string model=Path.Combine(folder,"depth.onnx"),kept=Path.Combine(beside?root:dest,"depth.onnx");
-   if(File.Exists(model)&&!File.Exists(kept))File.Move(model,kept);
+   foreach(var name in Models){
+    string model=Path.Combine(folder,name),kept=Path.Combine(beside?root:dest,name);
+    if(File.Exists(model)&&!File.Exists(kept))File.Move(model,kept);
+   }
    Directory.Delete(folder,true);
   }catch{}
  }
@@ -276,10 +320,13 @@ static class Setup {
  // Preferences and everything else there stay. A failure here is not an error.
  static void RetireOld(string home,string[] links){
   try{
-   string old=Path.Combine(home,Build),model=Path.Combine(old,"depth.onnx"),kept=Path.Combine(home,"depth.onnx");
+   string old=Path.Combine(home,Build);
    if(!Directory.Exists(old)||Under(dest,old)||InUse(old))return;
    using(File.Open(Path.Combine(home,"install.lock"),FileMode.OpenOrCreate,FileAccess.Write,FileShare.None)){
-    if(File.Exists(model)&&!File.Exists(kept))File.Move(model,kept);
+    foreach(var name in Models){
+     string model=Path.Combine(old,name),kept=Path.Combine(home,name);
+     if(File.Exists(model)&&!File.Exists(kept))File.Move(model,kept);
+    }
     // Renaming first: with something still open, nothing is half deleted.
     string gone=old+".old-"+Guid.NewGuid().ToString("N");
     Directory.Move(old,gone);
@@ -325,8 +372,8 @@ static class Setup {
 // One window for the three screens: options, progress and done.
 class Window:Form {
  [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr window,int attribute,ref int value,int size);
- static readonly Color Back=Color.FromArgb(0x11,0x14,0x16),Ink=Color.FromArgb(0xea,0xef,0xf1),Muted=Color.FromArgb(0xa7,0xb3,0xb9),
-  Line=Color.FromArgb(0x24,0x2a,0x2e),Accent=Color.FromArgb(0x4a,0xe8,0xc9);
+ public static readonly Color Back=Color.FromArgb(0x26,0x26,0x26),Ink=Color.FromArgb(0xdc,0xdc,0xdc),Muted=Color.FromArgb(0xa3,0xa3,0xa3),
+  Foot=Color.FromArgb(0x2e,0x2e,0x2e),Line=Color.FromArgb(0x12,0x12,0x12),Field=Color.FromArgb(0x1a,0x1a,0x1a),Edge=Color.FromArgb(0x45,0x45,0x45),Accent=Color.FromArgb(0x5e,0xa3,0xec);
  public Exception Error;
  public bool Finished;
  Thread worker;
@@ -342,7 +389,7 @@ class Window:Form {
  // 0 options, 1 progress, 2 done.
  int screen;
  readonly TextBox path=new TextBox();
- readonly Key change=new Key(),cancel=new Key(),install=new Key{Primary=true},close=new Key(),open=new Key{Primary=true};
+ readonly Key change=new Key(),cancel=new Key(),install=new Key{Primary=true},close=new Key(),open=new Key{Primary=true},stop=new Key();
  readonly Tick start=new Tick(),desktop=new Tick();
  readonly string fallback;
  public Window(bool options,Point? at){
@@ -350,30 +397,33 @@ class Window:Form {
   Text="MOV.3D";BackColor=Back;FormBorderStyle=FormBorderStyle.FixedSingle;MaximizeBox=false;
   StartPosition=FormStartPosition.Manual;DoubleBuffered=true;AutoScaleMode=AutoScaleMode.None;
   using(var g=CreateGraphics())k=g.DpiX/96f;
-  ClientSize=new Size(S(420),S(262));
+  ClientSize=new Size(S(480),S(270));
   art=Art();
   if(art!=null){top=art.Height;ClientSize=new Size(ClientSize.Width,ClientSize.Height+top);}
-  using(var s=Assembly.GetExecutingAssembly().GetManifestResourceStream("MOV3D.ico"))if(s!=null){Icon=new Icon(s);icon=new Icon(Icon,S(32),S(32));}
+  using(var s=Assembly.GetExecutingAssembly().GetManifestResourceStream("MOV3D.ico"))if(s!=null){Icon=new Icon(s);icon=new Icon(Icon,S(40),S(40));}
   // Only now: the handle already exists, and Windows would center the size it had before.
   if(at!=null)Location=at.Value;else CenterToScreen();
   timer.Tick+=(o,e)=>Step();
-  if(!options)return;
+  Font=new Font("Segoe UI",12*k,GraphicsUnit.Pixel);
+  // The only button of the progress screen; the elevated copy has no other.
+  Push(stop,Setup.L("Cancelar","Cancel"),368,232,92,Foot);
+  stop.Visible=false;stop.Click+=(o,e)=>Close();
+  if(!options){Controls.Add(stop);return;}
   fallback=Setup.Root;
-  Font=new Font("Segoe UI",13*k,GraphicsUnit.Pixel);
-  path.Font=Font;path.BorderStyle=BorderStyle.None;path.BackColor=Color.FromArgb(0x1b,0x20,0x23);path.ForeColor=Ink;path.Text=fallback;
+  path.Font=Font;path.BorderStyle=BorderStyle.None;path.BackColor=Field;path.ForeColor=Ink;path.Text=fallback;
   // The height the box picks by itself cuts the tail of a g.
   path.AutoSize=false;int tall=Math.Max(path.PreferredHeight,Font.Height+S(2));
-  path.SetBounds(S(31),top+S(99)+(S(30)-tall)/2,S(258),tall);
+  path.SetBounds(S(28),top+S(92)+(S(28)-tall)/2,S(332),tall);
   path.TextChanged+=(o,e)=>Invalidate();path.GotFocus+=(o,e)=>Invalidate();path.LostFocus+=(o,e)=>Invalidate();
-  Place(change,Setup.L("Alterar…","Change…"),301,96,101,36);
-  Place(start,Setup.L("Atalho no menu Iniciar","Start menu shortcut"),20,157,380,24);
-  Place(desktop,Setup.L("Atalho na Área de Trabalho","Desktop shortcut"),20,182,380,24);
-  Place(cancel,Setup.L("Cancelar","Cancel"),168,212,101,38);
-  Place(install,Setup.L("Instalar","Install"),272,212,127,38);
-  Place(close,Setup.L("Fechar","Close"),139,212,101,38);
-  Place(open,Setup.L("Abrir o MOV.3D","Open MOV.3D"),243,212,156,38);
+  Push(change,Setup.L("Alterar…","Change…"),376,92,84,Back);
+  Place(start,Setup.L("Atalho no menu Iniciar","Start menu shortcut"),17,154,443,20);
+  Place(desktop,Setup.L("Atalho na Área de Trabalho","Desktop shortcut"),17,178,443,20);
+  Push(cancel,Setup.L("Cancelar","Cancel"),252,232,92,Foot);
+  Push(install,Setup.L("Instalar","Install"),352,232,108,Foot);
+  Push(close,Setup.L("Fechar","Close"),236,232,92,Foot);
+  Push(open,Setup.L("Abrir o MOV.3D","Open MOV.3D"),336,232,124,Foot);
   start.Checked=true;desktop.Checked=!Setup.OtherDesktop();
-  Controls.AddRange(new Control[]{path,change,start,desktop,cancel,install,close,open});
+  Controls.AddRange(new Control[]{path,change,start,desktop,cancel,install,close,open,stop});
   for(int i=0;i<Controls.Count;i++)Controls[i].TabIndex=i;
   change.Click+=(o,e)=>Browse();
   cancel.Click+=(o,e)=>Close();close.Click+=(o,e)=>Close();
@@ -383,9 +433,12 @@ class Window:Form {
  }
  int S(float v){return (int)Math.Round(v*k);}
  void Place(Control c,string text,int x,int y,int w,int h){c.Text=text;c.SetBounds(S(x),top+S(y),S(w),S(h));}
+ // A button of 28 pixels, with 3 more on each side for the focus ring.
+ void Push(Key c,string text,int x,int y,int w,Color surface){c.BackColor=surface;Place(c,text,x-3,y-3,w+6,34);}
  void Display(int which){
   screen=which;
-  foreach(Control c in Controls)c.Visible=c==close||c==open?which==2:which==0;
+  if(which==1){stop.Text=Setup.L("Cancelar","Cancel");stop.Enabled=true;}
+  foreach(Control c in Controls)c.Visible=c==stop?which==1:c==close||c==open?which==2:which==0;
   AcceptButton=which==2?open:which==0?install:null;
   ActiveControl=which==2?open:which==0?install:null;
   Invalidate();
@@ -420,7 +473,7 @@ class Window:Form {
  void Run(){
   Error=null;
   Interlocked.Exchange(ref Setup.Done,0);Interlocked.Exchange(ref Setup.Total,0);
-  if(options)Display(1);
+  Display(1);
   worker=new Thread(()=>{try{Setup.Work();}catch(Exception e){Error=e;}});
   worker.SetApartmentState(ApartmentState.STA);
   worker.Start();timer.Start();
@@ -474,7 +527,7 @@ class Window:Form {
   int dark=1;DwmSetWindowAttribute(Handle,20,ref dark,4);
  }
  protected override void OnShown(EventArgs e){base.OnShown(e);if(!options)Run();}
- // Esc cancels on the progress screen too, where there is no button.
+ // Esc does what the button of the progress screen does.
  protected override bool ProcessDialogKey(Keys key){
   if(key==Keys.Escape){Close();return true;}
   return base.ProcessDialogKey(key);
@@ -483,36 +536,39 @@ class Window:Form {
  protected override void OnFormClosing(FormClosingEventArgs e){
   if(worker!=null&&worker.IsAlive){
    Setup.Stop=true;
+   stop.Text=Setup.L("Cancelando…","Cancelling…");stop.Enabled=false;
    if(e.CloseReason==CloseReason.UserClosing){e.Cancel=true;Invalidate();}else worker.Join(3000);
   }
   base.OnFormClosing(e);
  }
+ // y counts from the bottom of the art.
+ void Say(Graphics g,string text,Font font,Color color,int x,int y){
+  TextRenderer.DrawText(g,text,font,new Point(S(x),S(y)+top),color,TextFormatFlags.NoPadding|TextFormatFlags.NoPrefix);
+ }
  protected override void OnPaint(PaintEventArgs e){
-  var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;g.TextRenderingHint=TextRenderingHint.ClearTypeGridFit;
+  var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;
   if(art!=null)g.DrawImageUnscaled(art,0,0);
-  if(icon!=null)g.DrawIcon(icon,new Rectangle(S(24),S(22)+top,S(32),S(32)));
-  using(var name=new Font("Segoe UI Semibold",18*k,GraphicsUnit.Pixel))
-  using(var small=new Font("Segoe UI",13*k,GraphicsUnit.Pixel))
-  using(var text=new SolidBrush(Ink))
-  using(var muted=new SolidBrush(Muted)){
-   g.DrawString("MOV.3D",name,text,64*k,19*k+top);
-   g.DrawString("0.5.0 · Build 6",small,muted,65*k,41*k+top);
+  if(icon!=null)g.DrawIcon(icon,new Rectangle(S(20),S(16)+top,S(40),S(40)));
+  using(var foot=new SolidBrush(Foot))g.FillRectangle(foot,0,S(222)+top,ClientSize.Width,S(48));
+  using(var line=new SolidBrush(Line))g.FillRectangle(line,0,S(222)+top,ClientSize.Width,Math.Max(1,S(1)));
+  using(var name=new Font("Segoe UI Semibold",16*k,GraphicsUnit.Pixel)){
+   Say(g,"MOV.3D",name,Ink,72,16);
+   Say(g,"0.5.0 · Build 7",Font,Muted,72,36);
    if(screen==0){
-    g.DrawString(Setup.L("Instalar em","Install to"),small,text,21*k,75*k+top);
-    using(var box=Round(S(24),S(99)+top,S(272),S(30),S(5)))using(var fill=new SolidBrush(path.BackColor))using(var edge=new Pen(path.Focused?Accent:Line,Math.Max(1,k))){g.FillPath(fill,box);g.DrawPath(edge,box);}
-    g.DrawString(Room(),small,muted,21*k,134*k+top);
+    Say(g,Setup.L("Instalar em","Install to"),Font,Ink,20,70);
+    using(var box=Round(S(20),S(92)+top,S(348)-1,S(28)-1,3*k))using(var fill=new SolidBrush(Field))using(var edge=new Pen(path.Focused?Accent:Edge,Math.Max(1,k))){g.FillPath(fill,box);g.DrawPath(edge,box);}
+    Say(g,Room(),Font,Muted,20,126);
    }else if(screen==1){
     long total=Interlocked.Read(ref Setup.Total),done=Interlocked.Read(ref Setup.Done);
     double part=total>0?Math.Min(1.0,(double)done/total):0;
-    using(var right=new StringFormat{Alignment=StringAlignment.Far}){
-     g.DrawString(Setup.Stop?Setup.L("Cancelando…","Cancelling…"):Setup.Status??"",small,text,21*k,112*k+top);
-     g.DrawString((int)(part*100)+"%",small,muted,new RectangleF(0,112*k+top,397*k,24*k),right);
-    }
-    Bar(g,24*k,142*k+top,372*k,8*k,Line);
-    if(part>0)Bar(g,24*k,142*k+top,Math.Max(8*k,(float)(372*k*part)),8*k,Accent);
+    Say(g,Setup.Stop?Setup.L("Cancelando…","Cancelling…"):Setup.Status??"",Font,Ink,20,100);
+    TextRenderer.DrawText(g,(int)(part*100)+"%",Font,new Rectangle(S(360),S(100)+top,S(100),S(18)),Muted,TextFormatFlags.NoPadding|TextFormatFlags.Right);
+    g.SmoothingMode=SmoothingMode.None;
+    using(var back=new SolidBrush(Field))g.FillRectangle(back,S(20),S(126)+top,S(440),S(4));
+    using(var fill=new SolidBrush(Accent))g.FillRectangle(fill,S(20),S(126)+top,(int)(S(440)*part),S(4));
    }else{
-    g.DrawString(Setup.L("MOV.3D instalado","MOV.3D is installed"),name,text,21*k,104*k+top);
-    TextRenderer.DrawText(g,Setup.Root,small,new Rectangle(S(21),S(136)+top,S(378),S(22)),Muted,TextFormatFlags.PathEllipsis|TextFormatFlags.NoPrefix);
+    Say(g,Setup.L("MOV.3D instalado","MOV.3D is installed"),name,Ink,20,96);
+    TextRenderer.DrawText(g,Setup.Root,Font,new Rectangle(S(20),S(122)+top,S(440),S(18)),Muted,TextFormatFlags.NoPadding|TextFormatFlags.PathEllipsis|TextFormatFlags.NoPrefix);
    }
   }
  }
@@ -523,9 +579,6 @@ class Window:Form {
   long free=folder==null?-1:Setup.Free(folder);
   return free<0?need:need+" · "+string.Format(CultureInfo.CurrentUICulture,Setup.L("{0:0.#} GB livres","{0:0.#} GB free"),free/1073741824.0);
  }
- static void Bar(Graphics g,float x,float y,float w,float h,Color color){
-  using(var path=Round(x,y,w,h,h/2))using(var brush=new SolidBrush(color))g.FillPath(brush,path);
- }
  public static GraphicsPath Round(float x,float y,float w,float h,float r){
   var path=new GraphicsPath();float d=2*r;
   path.AddArc(x,y,d,d,180,90);path.AddArc(x+w-d,y,d,d,270,90);path.AddArc(x+w-d,y+h-d,d,d,0,90);path.AddArc(x,y+h-d,d,d,90,90);path.CloseFigure();
@@ -533,20 +586,22 @@ class Window:Form {
  }
 }
 
-// A button drawn for the dark window, with a ring around it while it has the keyboard.
+// A button drawn for the dark window, with a ring around it while it has the keyboard. BackColor is what is behind it.
 class Key:Button {
  public bool Primary;
  bool over;
  public Key(){SetStyle(ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer,true);}
  protected override void OnMouseEnter(EventArgs e){over=true;Invalidate();base.OnMouseEnter(e);}
  protected override void OnMouseLeave(EventArgs e){over=false;Invalidate();base.OnMouseLeave(e);}
+ protected override void OnEnabledChanged(EventArgs e){Invalidate();base.OnEnabledChanged(e);}
  protected override void OnPaint(PaintEventArgs e){
-  var g=e.Graphics;g.Clear(Parent.BackColor);g.SmoothingMode=SmoothingMode.AntiAlias;
+  var g=e.Graphics;g.Clear(BackColor);g.SmoothingMode=SmoothingMode.AntiAlias;
   float k=g.DpiX/96f,m=3*k;
-  Color fill=Primary?Color.FromArgb(0x4a,0xe8,0xc9):Color.FromArgb(0x24,0x2a,0x2e);
-  using(var path=Window.Round(m,m,Width-2*m,Height-2*m,5*k))using(var brush=new SolidBrush(over?ControlPaint.Light(fill,0.25f):fill))g.FillPath(brush,path);
-  if(Focused&&ShowFocusCues)using(var path=Window.Round(k,k,Width-2*k,Height-2*k,7*k))using(var pen=new Pen(Color.FromArgb(0xea,0xef,0xf1),1.5f*k))g.DrawPath(pen,path);
-  TextRenderer.DrawText(g,Text,Font,ClientRectangle,Primary?Color.FromArgb(0x06,0x23,0x1d):Color.FromArgb(0xea,0xef,0xf1),TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPrefix);
+  Color fill=Primary?Color.FromArgb(0x56,0x56,0x56):Color.FromArgb(0x35,0x35,0x35),edge=Primary?Color.FromArgb(0x70,0x70,0x70):Window.Edge;
+  if(over&&Enabled)fill=ControlPaint.Light(fill,0.1f);
+  using(var path=Window.Round(m,m,Width-2*m-1,Height-2*m-1,3*k))using(var brush=new SolidBrush(fill))using(var pen=new Pen(edge,Math.Max(1,k))){g.FillPath(brush,path);g.DrawPath(pen,path);}
+  if(Focused&&ShowFocusCues)using(var path=Window.Round(k,k,Width-2*k-1,Height-2*k-1,5*k))using(var pen=new Pen(Window.Ink,1.5f*k))g.DrawPath(pen,path);
+  TextRenderer.DrawText(g,Text,Font,ClientRectangle,!Enabled?Window.Muted:Primary?Color.White:Window.Ink,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPrefix);
  }
 }
 
@@ -555,16 +610,16 @@ class Tick:CheckBox {
  public Tick(){SetStyle(ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer,true);}
  protected override void OnPaint(PaintEventArgs e){
   var g=e.Graphics;g.Clear(Parent.BackColor);g.SmoothingMode=SmoothingMode.AntiAlias;
-  float k=g.DpiX/96f,side=16*k,x=4*k,y=(Height-side)/2;
-  using(var path=Window.Round(x,y,side,side,3*k)){
+  float k=g.DpiX/96f,side=14*k,x=3*k,y=(Height-side)/2;
+  using(var path=Window.Round(x,y,side-1,side-1,2*k)){
    if(Checked){
-    using(var brush=new SolidBrush(Color.FromArgb(0x4a,0xe8,0xc9)))g.FillPath(brush,path);
-    using(var pen=new Pen(Color.FromArgb(0x06,0x23,0x1d),2*k))g.DrawLines(pen,new[]{new PointF(x+3.5f*k,y+8*k),new PointF(x+6.5f*k,y+11*k),new PointF(x+12.5f*k,y+5*k)});
-   }else using(var pen=new Pen(Color.FromArgb(0xa7,0xb3,0xb9),k))g.DrawPath(pen,path);
+    using(var brush=new SolidBrush(Color.FromArgb(0xb8,0xb8,0xb8)))using(var rim=new Pen(brush.Color,1)){g.FillPath(brush,path);g.DrawPath(rim,path);}
+    using(var pen=new Pen(Window.Field,1.8f*k))g.DrawLines(pen,new[]{new PointF(x+3*k,y+7.2f*k),new PointF(x+5.8f*k,y+10*k),new PointF(x+11*k,y+4.4f*k)});
+   }else using(var brush=new SolidBrush(Window.Field))using(var pen=new Pen(Color.FromArgb(0x70,0x70,0x70),Math.Max(1,k))){g.FillPath(brush,path);g.DrawPath(pen,path);}
   }
-  var size=TextRenderer.MeasureText(g,Text,Font,Size,TextFormatFlags.NoPrefix);
-  var text=new Rectangle((int)(x+side+6*k),0,size.Width,Height);
-  TextRenderer.DrawText(g,Text,Font,text,Color.FromArgb(0xea,0xef,0xf1),TextFormatFlags.VerticalCenter|TextFormatFlags.NoPrefix);
-  if(Focused&&ShowFocusCues)using(var path=Window.Round(k,2*k,text.Right+2*k,Height-4*k,4*k))using(var pen=new Pen(Color.FromArgb(0xea,0xef,0xf1),k))g.DrawPath(pen,path);
+  var size=TextRenderer.MeasureText(g,Text,Font,Size,TextFormatFlags.NoPadding|TextFormatFlags.NoPrefix);
+  var text=new Rectangle((int)Math.Round(x+side+8*k),0,size.Width,Height);
+  TextRenderer.DrawText(g,Text,Font,text,Window.Ink,TextFormatFlags.NoPadding|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPrefix);
+  if(Focused&&ShowFocusCues)using(var path=Window.Round(0,0,text.Right+3*k,Height-1,3*k))using(var pen=new Pen(Window.Ink,k))g.DrawPath(pen,path);
  }
 }

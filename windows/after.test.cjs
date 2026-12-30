@@ -35,6 +35,14 @@ function pixel(d,i,X){
  const {C,R}=d.frames[i],q=[0,1,2].map(r=>[0,1,2].reduce((s,k)=>s+R[3*r+k]*(X[k]-C[k]),0))
  return [d.width/2+d.f*q[0]/q[2],d.height/2+d.f*q[1]/q[2]]
 }
+// The smallest MOV the reader takes: the atoms of size, frame count and comment, and the frames as raw bytes.
+function mov(w,h,frames,comment,body=Buffer.alloc(0)){
+ const atom=(type,...parts)=>{const b=Buffer.concat(parts),head=Buffer.alloc(8);head.writeUInt32BE(8+b.length);head.write(type,4,'latin1');return Buffer.concat([head,b])}
+ const entry=Buffer.alloc(40),sizes=Buffer.alloc(12),text=Buffer.from(comment),said=Buffer.alloc(4)
+ entry.writeUInt16BE(w,24);entry.writeUInt16BE(h,26);sizes.writeUInt32BE(frames,8);said.writeUInt16BE(text.length)
+ return Buffer.concat([atom('ftyp',Buffer.from('qt  ')),atom('mdat',body),atom('moov',atom('trak',atom('mdia',atom('minf',atom('stbl',atom('stsd',Buffer.alloc(8),atom('ap4h',entry)),atom('stsz',sizes))))),atom('udta',atom('\u00a9cmt',said,text)))])
+}
+const depthData=(frames,first)=>JSON.stringify({version:1,width:1920,height:1080,fps:30000/1001,frames,...first!==undefined&&{first}})
 // Minimal After Effects: records what the generated script really builds.
 function after(code,exists=true){
  const layers=[],result={layers}
@@ -351,26 +359,29 @@ test("points become plain nulls: no scale, a turn only for the head, one label c
  // A still camera takes them as well, with no object at all.
  assert.equal(after(script(scene(null,video(12),"x",{...o,camera:"still"}))).layers.filter(l=>l.kind==="null").length,3)
 })
-test("the depth map sits right above the video, switched off, at the frame rate of the video",()=>{
+test("the depth map is one video right above the video, switched off, at the frame rate of the video",()=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),"mov3d ção "))
  try{
-  const json=path.join(dir,"c.json"),maps=path.join(dir,"take.mp4-profundidade")
-  fs.writeFileSync(json,JSON.stringify(synthetic()));fs.mkdirSync(maps)
-  fs.writeFileSync(path.join(maps,"depth.json"),JSON.stringify({version:1,width:1920,height:1080,fps:30000/1001,frames:12}))
-  fs.writeFileSync(path.join(maps,"take_0000.png"),"")
+  const json=path.join(dir,"c.json"),maps=path.join(dir,"take 100% profundidade.mov")
+  fs.writeFileSync(json,JSON.stringify(synthetic()))
+  fs.writeFileSync(maps,mov(1920,1080,12,depthData(12)))
   info={n:12}
   run(json,"take.mp4",path.join(dir,"a.jsx"),"-",maps)
   const code=fs.readFileSync(path.join(dir,"a.jsx"),"utf8"),ae=after(code),[video_,depth]=ae.layers
   assert.match(code,/^[\x00-\x7f]*$/)
   assert.deepEqual([depth.kind,depth.name,depth.enabled,depth.startTime],["video","MOV3D Profundidade",false,0])
   assert.equal(depth.item.mainSource.conformFrameRate,30000/1001)
+  assert.equal(depth.item.mainSource.preserveRGB,true)
+  // One file, imported as a video: no sequence, and % is not read as an escape.
+  assert.equal(depth.item.sequence,undefined)
+  assert.ok(code.includes('take 100%25 profundidade.mov')&&!code.includes('.png'))
   assert.equal(ae.layers.length,33)
   // Cancelled file dialog or a map of another video: everything else is still made.
   assert.equal(after(code,false).layers.length,0)
   info={n:11};fs.writeFileSync(json,JSON.stringify(synthetic(11)))
   run(json,"take.mp4",path.join(dir,"b.jsx"),"-",maps)
   assert.ok(!fs.readFileSync(path.join(dir,"b.jsx"),"utf8").includes("Profundidade"))
-  run(json,"take.mp4",path.join(dir,"c.jsx"),"-",path.join(dir,"gone"))
+  run(json,"take.mp4",path.join(dir,"c.jsx"),"-",path.join(dir,"gone.mov"))
   assert.ok(fs.existsSync(path.join(dir,"c.jsx")))
  }finally{fs.rmSync(dir,{recursive:true})}
 })
@@ -458,13 +469,35 @@ test('a stretch of the video: nothing outside it is missing; a predicted positio
  assert.deepEqual(nul.property('ADBE Marker').keys.map(k=>[Math.round(k[0]*29.97),Math.round(k[1].duration*29.97),k[1].comment]).sort((a,b)=>a[0]-b[0]),[[2,2,'posição estimada'],[5,1,'sem medida'],[8,1,'posição estimada']])
 })
 
+test('the normal map comes in as the depth map does, with or without it',()=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'mov3d-'))
+  try{
+    const json=path.join(dir,'c.json'),depth=path.join(dir,'d.mov'),maps=path.join(dir,'n.mov'),out=path.join(dir,'a.jsx')
+    fs.writeFileSync(json,JSON.stringify(synthetic()))
+    fs.writeFileSync(depth,mov(1920,1080,12,depthData(12)))
+    fs.writeFileSync(maps,mov(1920,1080,5,depthData(5,4)))
+    info={n:12}
+    // Alone, after three empty places, then beside the depth map.
+    run(json,'take.mp4',out,'-','-','-',maps)
+    let layer=after(fs.readFileSync(out,'utf8')).layers[1]
+    assert.deepEqual([layer.name,layer.enabled,layer.item.mainSource.preserveRGB],['MOV3D Normais',false,true])
+    close(layer.startTime,4*1001/30000)
+    fs.rmSync(out)
+    run(json,'take.mp4',out,'-',depth,'-',maps)
+    const names=after(fs.readFileSync(out,'utf8')).layers.slice(1,3).map(l=>l.name)
+    assert.deepEqual([...names].sort(),['MOV3D Normais','MOV3D Profundidade'])
+    fs.rmSync(out)
+    // The map alone: the video and a camera that stands still.
+    run('-','take.mp4',out,'-','-','-',maps)
+    assert.ok(after(fs.readFileSync(out,'utf8')).layers.some(l=>l.name==='MOV3D Normais'))
+  }finally{fs.rmSync(dir,{recursive:true,force:true})}
+})
 test('a depth map of a stretch starts at the time of its first frame',()=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'mov3d '))
  try{
-  const json=path.join(dir,'c.json'),maps=path.join(dir,'maps'),out=path.join(dir,'a.jsx')
-  fs.writeFileSync(json,JSON.stringify(synthetic()));fs.mkdirSync(maps)
-  fs.writeFileSync(path.join(maps,'depth.json'),JSON.stringify({version:1,width:1920,height:1080,fps:30000/1001,frames:5,first:4}))
-  fs.writeFileSync(path.join(maps,'take_0004.png'),'')
+  const json=path.join(dir,'c.json'),maps=path.join(dir,'maps.mov'),out=path.join(dir,'a.jsx')
+  fs.writeFileSync(json,JSON.stringify(synthetic()))
+  fs.writeFileSync(maps,mov(1920,1080,5,depthData(5,4)))
   info={n:12}
   run(json,'take.mp4',out,'-',maps)
   const depth=after(fs.readFileSync(out,'utf8')).layers[1]

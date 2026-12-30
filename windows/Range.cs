@@ -26,6 +26,10 @@ static class Prefs {
   get{return Equals(Json.Get(Load(),"wireframe"),true);}
   set{var d=Load();d["wireframe"]=value;Save(d);}
  }
+ public static bool Loop{
+  get{return Equals(Json.Get(Load(),"loop"),true);}
+  set{var d=Load();d["loop"]=value;Save(d);}
+ }
  static List<object> Stretches(Dictionary<string,object> d){var a=Json.Get(d,"trechos") as object[];return a==null?new List<object>():a.ToList();}
  static bool Of(object entry,string video){
   var e=entry as Dictionary<string,object>;
@@ -61,8 +65,6 @@ public partial class Studio {
  int rangeA,rangeB;
  // Whether the frame numbers of the running work count from the start of the stretch.
  bool relative;
- Border rangeRow;
- TextBlock rangeText;
  bool Ranged{get{return video!=null&&(rangeA>0||rangeB<video.Count-1);}}
  bool InStretch(int i){return i>=rangeA&&i<=rangeB;}
  // For the processes that take the stretch. Nothing at all for the whole video.
@@ -78,7 +80,9 @@ public partial class Studio {
  int Length_(int[] range){var c=Covered(range);return c[1]-c[0]+1;}
 
  void LoadRange(){
-  var saved=Prefs.Stretch(videoPath,video.Count);
+  // A project has its own; a new one starts with what was last chosen for this video.
+  var saved=project!=null?project.Range:Prefs.Stretch(videoPath,video.Count);
+  if(saved!=null&&!(saved[0]>=0&&saved[1]>saved[0]&&saved[1]<video.Count))saved=null;
   rangeA=saved==null?0:saved[0];rangeB=saved==null?video.Count-1:saved[1];
   ShowRange();
  }
@@ -86,9 +90,11 @@ public partial class Studio {
  void SetRange(int a,int b,bool done){
   if(video==null||Working||video.Count<2)return;
   a=Math.Max(0,Math.Min(video.Count-2,a));b=Math.Max(a+1,Math.Min(video.Count-1,b));
+  // A whole drag is one step.
+  Begin("range",()=>T.StepRange);
   rangeA=a;rangeB=b;
   ShowRange();
-  if(done){Prefs.Stretch(videoPath,video.Count,a,b);DrawPanel();}
+  if(done){CommitPending();if(project==null)Prefs.Stretch(videoPath,video.Count,a,b);else Changed();DrawPanel();}
   Refresh(true);
  }
  // I and O: the start or the end at the current frame. A mark past the other end opens that end again.
@@ -97,18 +103,10 @@ public partial class Studio {
   if(start)SetRange(frame,frame<rangeB?rangeB:video.Count-1,true);
   else SetRange(frame>rangeA?rangeA:0,frame,true);
  }
- Border RangeRow(){
-  var row=new DockPanel();
-  var whole=Theme.Button(T.WholeVideo,null,null,26,false,false,12);whole.ToolTip=T.WholeVideoHint;
-  whole.Click+=(s,e)=>SetRange(0,video.Count-1,true);
-  DockPanel.SetDock(whole,Dock.Right);row.Children.Add(whole);
-  rangeText=Theme.Label("",12,Theme.Yellow);rangeText.TextWrapping=TextWrapping.NoWrap;rangeText.TextTrimming=TextTrimming.CharacterEllipsis;row.Children.Add(rangeText);
-  return rangeRow=new Border{Background=Theme.Header,Padding=new Thickness(16,4,16,4),BorderBrush=Theme.Line,BorderThickness=new Thickness(0,1,0,0),Child=row,Visibility=Visibility.Collapsed};
- }
  void ShowRange(){
-  rangeRow.Visibility=Ranged?Visibility.Visible:Visibility.Collapsed;
-  if(!Ranged)return;
-  rangeText.Text=string.Format(T.Culture,T.RangeLine,video.Times[rangeA].ToString("0.0",T.Culture),video.End(rangeB).ToString("0.0",T.Culture),rangeB-rangeA+1);
-  ((Button)((DockPanel)rangeRow.Child).Children[0]).IsEnabled=!Working;
+  rangeText.Text=video==null?"":string.Format(T.RangeOf,rangeA+1,rangeB+1);
+  rangeText.ToolTip=Ranged?string.Format(T.Culture,T.RangeLine,video.Times[rangeA].ToString("0.0",T.Culture),video.End(rangeB).ToString("0.0",T.Culture),rangeB-rangeA+1):null;
+  wholeVideo.Visibility=Ranged?Visibility.Visible:Visibility.Collapsed;
+  wholeVideo.IsEnabled=!Working;
  }
 }

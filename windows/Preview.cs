@@ -91,31 +91,118 @@ class FrameCache:IDisposable {
 
 // The picture and, over it, crosses of a fixed size on screen.
 class Screen:Drawn {
+ public readonly Zoom Zoom=new Zoom();
+ // Recent path of each point, in the grid of the points.
+ public IList<double[]> Trails;
+ // 0 selects, 1 moves, 2 zooms. Space: the space bar is held; Dragged: the view was moved with it.
+ public int Tool;
+ public bool Space,Dragged;
+ public bool Picking;
+ public Action AltZoomed;
+ Point from;
+ bool panning;
  BitmapSource picture;
  IList<double> points;
  double gridWidth,gridHeight,ratio=16.0/9;
  string note;
- static readonly Pen Cross=new Pen(Theme.Accent,1.3);
+ Pen Cross=new Pen(Theme.Points,1.3);
+ public void Tint(Brush color){if(Cross.Brush!=color)Cross=new Pen(color,1.3);}
  public Action<DrawingContext,Rect> Overlay;
  public Action<Point> Click;// in fractions of the picture
+ // Clicks also count outside the picture.
+ public bool Anywhere;
+ // Handles over the picture: Grab says whether the press took one. Points are of the view.
+ public Func<Point,bool> Grab;public Action<Point> Drag;public Action LetGo;
+ // Where the magnifier looks while the pointer is here: a point and the far ends of the lines through it.
+ public delegate bool Look(Point mouse,out Point at,out Point[] lines);
+ public Look Aim;
+ public Rect Shown{get{return shownArea;}}
+ bool holding;
+ Point? pointer;
  Rect shownArea;
- public void Format(int width,int height){ratio=(double)width/height;InvalidateVisual();}
+ public void Format(int width,int height){ratio=(double)width/height;Zoom.Width=width;Zoom.Ratio=ratio;InvalidateVisual();}
+ public Screen(){ClipToBounds=true;}
+ public void ShowCursor(){Cursor=panning||Space||Tool==1?Cursors.SizeAll:Tool==2||Picking?Cursors.Cross:null;}
+ void Measure_(){Zoom.View=RenderSize;Zoom.Dpi=VisualTreeHelper.GetDpi(this).DpiScaleX;}
  public void Show(BitmapSource image,IList<double> crosses,double width,double height,string message){
   picture=image;points=crosses;gridWidth=width;gridHeight=height;note=message;InvalidateVisual();
  }
- protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e){
+ protected override void OnMouseDown(MouseButtonEventArgs e){
   var p=e.GetPosition(this);
-  if(Click!=null&&!shownArea.IsEmpty&&shownArea.Contains(p)){e.Handled=true;Click(new Point((p.X-shownArea.X)/shownArea.Width,(p.Y-shownArea.Y)/shownArea.Height));}
+  if(shownArea.IsEmpty)return;
+  Measure_();
+  bool left=e.ChangedButton==MouseButton.Left;
+  if(e.ChangedButton==MouseButton.Middle||left&&(Space||Tool==1)){
+   panning=true;from=p;CaptureMouse();ShowCursor();e.Handled=true;
+   if(Space)Dragged=true;
+  }else if(left&&Tool==0&&Grab!=null&&Grab(p)){
+   holding=true;pointer=p;CaptureMouse();e.Handled=true;InvalidateVisual();
+  }else if(left&&Tool==2){
+   bool away=(Keyboard.Modifiers&ModifierKeys.Alt)!=0;
+   Zoom.At(p,away?.5:2);InvalidateVisual();e.Handled=true;
+   if(away&&AltZoomed!=null)AltZoomed();
+  }else if(left&&Click!=null&&(Anywhere||shownArea.Contains(p))){e.Handled=true;Click(new Point((p.X-shownArea.X)/shownArea.Width,(p.Y-shownArea.Y)/shownArea.Height));}
+ }
+ protected override void OnMouseLeave(MouseEventArgs e){pointer=null;InvalidateVisual();}
+ protected override void OnMouseMove(MouseEventArgs e){
+  Point at;Point[] lines;
+  var before=pointer;pointer=e.GetPosition(this);
+  if(holding&&Drag!=null){Drag(pointer.Value);return;}
+  if(!panning&&Aim!=null&&(Aim(pointer.Value,out at,out lines)||before!=null&&Aim(before.Value,out at,out lines)))InvalidateVisual();
+  if(!panning||!IsMouseCaptured)return;
+  var p=e.GetPosition(this);
+  Measure_();Zoom.Pan(p.X-from.X,p.Y-from.Y);from=p;InvalidateVisual();
+ }
+ void Release(){if(!holding)return;holding=false;if(LetGo!=null)LetGo();}
+ protected override void OnMouseUp(MouseButtonEventArgs e){if(holding){Release();ReleaseMouseCapture();return;}if(panning){panning=false;ReleaseMouseCapture();ShowCursor();}}
+ protected override void OnLostMouseCapture(MouseEventArgs e){Release();panning=false;ShowCursor();}
+ protected override void OnMouseWheel(MouseWheelEventArgs e){
+  if(shownArea.IsEmpty)return;
+  Measure_();Zoom.At(e.GetPosition(this),Math.Pow(Zoom.Notch,e.Delta/120.0));InvalidateVisual();e.Handled=true;
+ }
+ // A small square beside the pointer with the picture enlarged around the corner, pixel by pixel.
+ void Magnify(DrawingContext g){
+  Point at;Point[] lines;
+  if(pointer==null||panning||Aim==null||!Aim(pointer.Value,out at,out lines))return;
+  const double side=150;
+  var p=pointer.Value;
+  double x=p.X+24+side<ActualWidth?p.X+24:p.X-24-side,y=p.Y+24+side<ActualHeight?p.Y+24:p.Y-24-side;
+  var box=new Rect(x,y,side,side);
+  // At least six screen units per pixel of the video.
+  double scale=Math.Max(6/Zoom.Dpi,3*shownArea.Width/Zoom.Width),wide=Zoom.Width*scale,high=wide/ratio;
+  var full=new Rect(x+side/2-at.X*wide,y+side/2-at.Y*high,wide,high);
+  var image=new DrawingGroup();RenderOptions.SetBitmapScalingMode(image,BitmapScalingMode.NearestNeighbor);
+  using(var c=image.Open())c.DrawImage(picture,full);
+  g.DrawRectangle(Theme.Back,null,box);
+  g.PushClip(new RectangleGeometry(box));
+  g.DrawDrawing(image);
+  var middle=new Point(x+side/2,y+side/2);
+  var line=new Pen(Theme.Points,1);
+  if(lines!=null)foreach(var q in lines)g.DrawLine(line,middle,new Point(full.X+q.X*wide,full.Y+q.Y*high));
+  var cross=new Pen(Theme.White,1);
+  g.DrawLine(cross,new Point(middle.X-12,middle.Y),new Point(middle.X-3,middle.Y));g.DrawLine(cross,new Point(middle.X+3,middle.Y),new Point(middle.X+12,middle.Y));
+  g.DrawLine(cross,new Point(middle.X,middle.Y-12),new Point(middle.X,middle.Y-3));g.DrawLine(cross,new Point(middle.X,middle.Y+3),new Point(middle.X,middle.Y+12));
+  g.Pop();
+  g.DrawRectangle(null,new Pen(Theme.Border,1),box);
  }
  protected override void OnRender(DrawingContext g){
   g.DrawRectangle(Theme.Back,null,new Rect(RenderSize));
   shownArea=Rect.Empty;
-  double w=Math.Max(0,ActualWidth-60),h=Math.Max(0,ActualHeight-28);
-  if(w<1||h<1)return;
-  double width=Math.Min(w,h*ratio),height=width/ratio;
-  var area=new Rect((ActualWidth-width)/2,(ActualHeight-height)/2,width,height);
+  if(ActualWidth<=12||ActualHeight<=12)return;
+  Measure_();
+  var area=Zoom.Area;
+  double width=Math.Min(area.Width,ActualWidth-12);
   if(picture!=null){
    g.DrawImage(picture,area);
+   if(Trails!=null&&Trails.Count>0&&gridWidth>0){
+    var paths=new StreamGeometry();
+    using(var c=paths.Open())foreach(var p in Trails){
+     c.BeginFigure(new Point(area.X+p[0]/gridWidth*area.Width,area.Y+p[1]/gridHeight*area.Height),false,false);
+     for(int i=2;i+1<p.Length;i+=2)c.LineTo(new Point(area.X+p[i]/gridWidth*area.Width,area.Y+p[i+1]/gridHeight*area.Height),true,false);
+    }
+    paths.Freeze();
+    g.PushOpacity(.55);g.DrawGeometry(null,new Pen(Cross.Brush,1),paths);g.Pop();
+   }
    if(points!=null&&gridWidth>0)for(int i=0;i+1<points.Count;i+=2){
     double x=area.X+points[i]/gridWidth*area.Width,y=area.Y+points[i+1]/gridHeight*area.Height;
     g.DrawLine(Cross,new Point(x-3.5,y),new Point(x+3.5,y));g.DrawLine(Cross,new Point(x,y-3.5),new Point(x,y+3.5));
@@ -125,136 +212,19 @@ class Screen:Drawn {
   }
   if(note!=null){
    // Over a picture the message goes to its lower edge, on a plate of its own.
-   var text=new FormattedText(note,T.Culture,FlowDirection.LeftToRight,new Typeface(Theme.Font,FontStyles.Normal,FontWeights.Normal,FontStretches.Normal),13,Theme.Muted,null,TextFormattingMode.Display,VisualTreeHelper.GetDpi(this).PixelsPerDip){MaxTextWidth=Math.Max(100,width),TextAlignment=TextAlignment.Center};
-   double top=picture==null?ActualHeight/2-text.Height/2:area.Bottom-text.Height-18;
-   if(picture!=null)g.DrawRoundedRectangle(Theme.Panel,null,new Rect(ActualWidth/2-text.Width/2-12,top-7,text.Width+24,text.Height+14),6,6);
+   var text=new FormattedText(note,T.Culture,FlowDirection.LeftToRight,new Typeface(Theme.Font,FontStyles.Normal,FontWeights.Normal,FontStretches.Normal),12,Theme.Muted,null,TextFormattingMode.Display,VisualTreeHelper.GetDpi(this).PixelsPerDip){MaxTextWidth=Math.Max(100,width),TextAlignment=TextAlignment.Center};
+   double top=picture==null?ActualHeight/2-text.Height/2:Math.Min(area.Bottom,ActualHeight)-text.Height-18;
+   if(picture!=null)g.DrawRoundedRectangle(Theme.Panel,null,new Rect(ActualWidth/2-text.Width/2-12,top-7,text.Width+24,text.Height+14),3,3);
    g.DrawText(text,new Point(ActualWidth/2-text.MaxTextWidth/2,top));
+  }
+  if(picture!=null)Magnify(g);
+  // How large the picture is shown, in a corner.
+  if(picture!=null){
+   var percent=new FormattedText(Math.Round(Zoom.Percent)+"%",T.Culture,FlowDirection.LeftToRight,new Typeface(Theme.Font,FontStyles.Normal,FontWeights.Normal,FontStretches.Normal),11,Theme.Muted,null,TextFormattingMode.Display,VisualTreeHelper.GetDpi(this).PixelsPerDip);
+   var at=new Point(ActualWidth-percent.Width-10,ActualHeight-percent.Height-6);
+   g.DrawRoundedRectangle(Theme.Veil,null,new Rect(at.X-5,at.Y-1,percent.Width+10,percent.Height+2),3,3);
+   g.DrawText(percent,at);
   }
  }
 }
 
-// An object in the timeline.
-class Lane {public string Name,Icon=Theme.Cube;public Brush Color;public bool[] Filled,Guess;}
-// Ruler, the camera and object tracks with their measured stretches, the needle and the handles of the chosen stretch.
-class Timeline:Drawn {
- const double Left=176,Right=16,Top=10;
- Video video;
- bool[] filled;
- IList<Lane> lanes;
- int frame,first,last,dragged;// dragged: 1 the start handle, 2 the end handle
- public Action<int> Seek;
- public Action<int,int,bool> Stretch;
- public Timeline(){Height=68;Focusable=true;Cursor=Cursors.Hand;}
- public void Show(Video source,bool[] measured,int current,IList<Lane> objects,int from,int to){
-  video=source;filled=measured;frame=current;lanes=objects;first=from;last=to;Height=68+28*(objects==null?0:objects.Count);InvalidateVisual();
- }
- double Span{get{return Math.Max(1,ActualWidth-Left-Right);}}
- FormattedText Text(string s,double size,Brush color){
-  return new FormattedText(s,T.Culture,FlowDirection.LeftToRight,new Typeface(Theme.Font,FontStyles.Normal,FontWeights.Normal,FontStretches.Normal),size,color,null,TextFormattingMode.Display,VisualTreeHelper.GetDpi(this).PixelsPerDip);
- }
- protected override void OnRender(DrawingContext g){
-  g.DrawRectangle(Theme.Header,null,new Rect(RenderSize));
-  double track=Top+16+8;
-  var icon=new Pen(Theme.Accent,1.8){StartLineCap=PenLineCap.Round,EndLineCap=PenLineCap.Round,LineJoin=PenLineJoin.Round};
-  g.PushTransform(new TranslateTransform(16,track+2));g.PushTransform(new ScaleTransform(16/24.0,16/24.0));
-  g.DrawGeometry(null,icon,Geometry.Parse(Theme.CameraIcon));
-  g.Pop();g.Pop();
-  var label=Text(T.Camera,13,Theme.Text);g.DrawText(label,new Point(40,track+10-label.Height/2));
-  g.DrawRoundedRectangle(Theme.Fill,null,new Rect(Left,track,Span,20),3,3);
-  for(int i=0;lanes!=null&&i<lanes.Count;i++){
-   double top=track+28*(i+1);
-   var cube=new Pen(lanes[i].Color,1.8){LineJoin=PenLineJoin.Round};
-   g.PushTransform(new TranslateTransform(16,top+2));g.PushTransform(new ScaleTransform(16/24.0,16/24.0));
-   g.DrawGeometry(null,cube,Geometry.Parse(lanes[i].Icon));
-   g.Pop();g.Pop();
-   var called=Text(lanes[i].Name,13,Theme.Text);called.MaxTextWidth=Left-52;called.MaxLineCount=1;called.Trimming=TextTrimming.CharacterEllipsis;
-   g.DrawText(called,new Point(40,top+10-called.Height/2));
-   g.DrawRoundedRectangle(Theme.Fill,null,new Rect(Left,top,Span,20),3,3);
-  }
-  if(video==null||video.Count==0)return;
-  double length=video.Length;
-  // Ruler: the smallest round step that leaves room between the labels.
-  double[] steps={.1,.2,.5,1,2,5,10,15,30,60,120,300,600,900,1800,3600};
-  double step=steps[steps.Length-1];
-  foreach(var s in steps)if(s/length*Span>=Math.Max(80,Span/6)){step=s;break;}
-  double needle=Left+video.Times[Math.Min(frame,video.Count-1)]/length*Span;
-  g.DrawRectangle(Theme.Text,null,new Rect(needle-1,8,2,ActualHeight-18));
-  for(int i=0;i*step<=length+1e-6;i++){
-   var t=Text(string.Format(T.Culture,T.Seconds,Math.Round(i*step,1)),11,Theme.Muted);
-   double x=Left+i*step/length*Span;
-   x=Math.Max(Left,Math.Min(Left+Span-t.Width,i==0?x:x-t.Width/2));
-   g.DrawRectangle(Theme.Header,null,new Rect(x-2,1,t.Width+4,Top-1+t.Height));
-   g.DrawText(t,new Point(x,Top));
-  }
-  Stretches(g,filled,null,track,Theme.Accent);
-  for(int i=0;lanes!=null&&i<lanes.Count;i++)Stretches(g,lanes[i].Filled,lanes[i].Guess,track+28*(i+1),lanes[i].Color);
-  // Outside the chosen stretch everything is darker; the two handles sit on the ruler.
-  double a=StartX,b=EndX,bottom=ActualHeight;
-  if(a>Left+.5)g.DrawRectangle(Dim,null,new Rect(Left,track-3,a-Left,bottom-track+3));
-  if(b<Left+Span-.5)g.DrawRectangle(Dim,null,new Rect(b,track-3,Left+Span-b,bottom-track+3));
-  // With the whole video chosen they are only there to be taken.
-  bool whole=first==0&&last>=video.Count-1;
-  if(whole)g.PushOpacity(.55);
-  foreach(var h in new[]{new[]{a,-7.0},new[]{b,7.0}}){
-   g.DrawRoundedRectangle(Theme.Yellow,null,new Rect(Math.Min(h[0],h[0]+h[1]),2,7,track-6),2,2);
-   if(!whole)g.DrawRectangle(Theme.Yellow,null,new Rect(h[0]-(h[1]<0?1:0),2,1,bottom-4));
-  }
-  if(whole)g.Pop();
- }
- static readonly Brush Dim=Theme.Color("#b0111416");
- double X(double time){return Left+time/video.Length*Span;}
- double StartX{get{return X(video.Times[Math.Min(first,video.Count-1)]);}}
- double EndX{get{return X(video.End(Math.Min(last,video.Count-1)));}}
- // guess: frames whose position was predicted; their stretches are paler.
- void Stretches(DrawingContext g,bool[] measured,bool[] guess,double top,Brush color){
-  if(measured!=null)for(int i=0;i<measured.Length&&i<video.Count;){
-   if(!measured[i]){i++;continue;}
-   bool pale=guess!=null&&guess[i];
-   int j=i;while(j+1<measured.Length&&j+1<video.Count&&measured[j+1]&&(guess!=null&&guess[j+1])==pale)j++;
-   double a=X(video.Times[i]),b=X(video.End(j));
-   if(pale)g.PushOpacity(.4);
-   g.DrawRoundedRectangle(color,null,new Rect(a,top+3,Math.Max(1,b-a),14),2,2);
-   if(pale)g.Pop();
-   i=j+1;
-  }
- }
- int FrameAt(double x){return video.At(Math.Max(0,Math.Min(1,(x-Left)/Span))*video.Length);}
- // The handle under the pointer, if any.
- int Handle(Point p){
-  if(video==null||video.Count<2||Stretch==null||p.Y>Top+22)return 0;
-  double a=Math.Abs(p.X-(StartX-3)),b=Math.Abs(p.X-(EndX+3));
-  return Math.Min(a,b)>8?0:a<=b?1:2;
- }
- // The end handle stands after its frame, so the pointer picks the frame before it.
- void Drag(double x,bool done){
-  int i=FrameAt(dragged==1?x+3:x-3-Span*.5/video.Count);
-  if(dragged==1)Stretch(Math.Min(i,last-1),last,done);else Stretch(first,Math.Max(i,first+1),done);
-  if(Seek!=null)Seek(dragged==1?first:last);
- }
- void Go(double x){
-  if(video!=null&&video.Count>0&&Seek!=null)Seek(FrameAt(x));
- }
- protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e){
-  var p=e.GetPosition(this);
-  if(!IsEnabled||p.X<Left-12)return;
-  e.Handled=true;
-  // Twice on the ruler: the whole video again.
-  if(e.ClickCount==2&&p.Y<=Top+22&&video!=null&&Stretch!=null){dragged=0;ReleaseMouseCapture();Stretch(0,video.Count-1,true);return;}
-  dragged=Handle(p);
-  if(dragged==0&&p.X<Left-8)return;
-  CaptureMouse();
-  if(dragged==0)Go(p.X);
- }
- protected override void OnMouseMove(MouseEventArgs e){
-  var p=e.GetPosition(this);
-  if(IsMouseCaptured){if(dragged==0)Go(p.X);else Drag(p.X,false);return;}
-  int handle=Handle(p),lane=(int)Math.Floor((p.Y-Top-24)/28)-1;
-  Cursor=handle!=0?Cursors.SizeWE:Cursors.Hand;
-  var tip=handle==1?T.HandleStart:handle==2?T.HandleEnd:video!=null&&p.X>=Left&&lanes!=null&&lane>=0&&lane<lanes.Count&&lanes[lane].Guess!=null&&lanes[lane].Guess[FrameAt(p.X)]?T.Guessed:null;
-  if(!Equals(ToolTip,tip))ToolTip=tip;
- }
- protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e){
-  if(IsMouseCaptured&&dragged!=0)Drag(e.GetPosition(this).X,true);
-  dragged=0;ReleaseMouseCapture();
- }
-}
